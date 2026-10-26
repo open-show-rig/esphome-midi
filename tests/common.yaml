@@ -1,0 +1,179 @@
+# Shared compile-test config for the midi component: two virtual ports with thru, every trigger, every action,
+# and the condition. Included by the per-target files in this folder.
+
+midi:
+  - id: midi_bus
+    loopback: true
+    sysex_max_length: 256
+    note_on_velocity_zero_as_note_off: true
+    thru: [midi_out]
+    on_message:
+      - then:
+          - lambda: |-
+              ESP_LOGD("test", "message status 0x%02X channel %u", msg.status, msg.channel());
+    on_note_on:
+      - channel: 1
+        note: [60, 62]
+        then:
+          - midi.send_note_on:
+              id: midi_out
+              channel: !lambda return channel;
+              note: !lambda return note + 12;
+              velocity: !lambda return velocity;
+      - then:
+          - logger.log:
+              format: "note on ch %u note %u vel %u"
+              args: [channel, note, velocity]
+    on_note_off:
+      - channel: [1, 2]
+        then:
+          - midi.send_note_off:
+              id: midi_out
+              channel: !lambda return channel;
+              note: !lambda return note;
+    on_control_change:
+      - channel: [1, 10]
+        control: 7
+        then:
+          - midi.send_control_change:
+              id: midi_out
+              channel: 2
+              control: !lambda return control;
+              value: !lambda return value;
+    on_program_change:
+      - then:
+          - midi.send_program_change:
+              id: midi_out
+              channel: !lambda return channel;
+              program: !lambda return program;
+    on_pitch_bend:
+      - channel: 3
+        then:
+          - midi.send_pitch_bend:
+              id: midi_out
+              channel: 3
+              value: !lambda return value;
+    on_channel_pressure:
+      - then:
+          - midi.send_channel_pressure:
+              id: midi_out
+              pressure: !lambda return pressure;
+    on_poly_pressure:
+      - note: 60
+        then:
+          - midi.send_poly_pressure:
+              id: midi_out
+              channel: !lambda return channel;
+              note: !lambda return note;
+              pressure: !lambda return pressure;
+    on_sysex:
+      - then:
+          - lambda: |-
+              ESP_LOGD("test", "SysEx of %u bytes", (unsigned) data.size());
+          - midi.send_sysex:
+              id: midi_out
+              data: !lambda return data;
+    on_realtime:
+      - type: clock
+        then:
+          - lambda: |-
+              // Clock arrives 24 times per quarter note: keep this light.
+              id(clock_ticks) += 1;
+      - type: [start, stop, continue]
+        then:
+          - midi.send_realtime:
+              id: midi_out
+              type: !lambda return type;
+    on_send:
+      - then:
+          - lambda: |-
+              ESP_LOGD("test", "bus sent %u bytes, type 0x%02X", (unsigned) data.size(),
+                       static_cast<unsigned>(msg.type()));
+
+  - id: midi_out
+    sysex_max_length: 64
+    note_on_velocity_zero_as_note_off: false
+    on_send:
+      - then:
+          - lambda: |-
+              ESP_LOGD("test", "out sent %u bytes", (unsigned) data.size());
+
+globals:
+  - id: clock_ticks
+    type: uint32_t
+    initial_value: "0"
+
+interval:
+  - interval: 10s
+    then:
+      - midi.send_note_on:
+          id: midi_bus
+          note: 60
+      - midi.send_note_on:
+          id: midi_bus
+          channel: 16
+          note: 61
+          velocity: 0
+      - midi.send_note_off:
+          id: midi_bus
+          channel: 1
+          note: 60
+      - midi.send_control_change:
+          id: midi_bus
+          control: 7
+          value: 100
+      - midi.send_program_change:
+          id: midi_bus
+          program: 5
+      - midi.send_pitch_bend:
+          id: midi_bus
+          channel: 3
+          value: -100
+      - midi.send_channel_pressure:
+          id: midi_bus
+          pressure: 64
+      - midi.send_poly_pressure:
+          id: midi_bus
+          note: 60
+          pressure: 64
+      - midi.send_sysex:
+          id: midi_bus
+          data: [0x7E, 0x7F, 0x06, 0x01]
+      - midi.send_sysex:
+          id: midi_bus
+          data: [0xF0, 0x7D, 0x01, 0xF7]
+      - midi.send_sysex:
+          id: midi_bus
+          data: !lambda "return {0x7D, 0x02};"
+      - midi.send_realtime:
+          id: midi_bus
+          type: clock
+      - midi.send_realtime:
+          id: midi_bus
+          type: start
+      - midi.send_raw:
+          id: midi_bus
+          data: [0x90, 0x3C, 0x40, 0x3E, 0x40]
+      - midi.send_raw:
+          id: midi_out
+          data: !lambda "return {0xF8};"
+      - midi.inject:
+          id: midi_bus
+          data: [0xB0, 0x07, 0x64]
+      - midi.inject:
+          id: midi_out
+          data: !lambda "return {0xC0, 0x01};"
+      - if:
+          condition:
+            midi.is_connected: midi_bus
+          then:
+            - logger.log: "midi_bus connected"
+      - if:
+          condition:
+            midi.is_connected:
+              id: midi_out
+          then:
+            - lambda: |-
+                ESP_LOGD("test", "rx %u, parse errors %u, clock ticks %u",
+                         (unsigned) id(midi_bus).get_stats().rx_messages,
+                         (unsigned) id(midi_bus).get_rx_parser_stats().errors(), (unsigned) id(clock_ticks));

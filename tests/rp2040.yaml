@@ -1,0 +1,16 @@
+esphome:
+  name: midi-test-rp2040
+
+rp2:
+  board: rpipicow
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+packages:
+  midi: !include common.yaml

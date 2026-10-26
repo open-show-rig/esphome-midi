@@ -1,0 +1,16 @@
+esphome:
+  name: midi-test-host
+
+host:
+  mac_address: "62:23:45:AF:B3:DD"
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+packages:
+  midi: !include common.yaml

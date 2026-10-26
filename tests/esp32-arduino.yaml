@@ -1,0 +1,18 @@
+esphome:
+  name: midi-test-esp32-arduino
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+packages:
+  midi: !include common.yaml

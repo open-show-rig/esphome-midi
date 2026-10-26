@@ -1,0 +1,16 @@
+esphome:
+  name: midi-test-ln882x
+
+ln882x:
+  board: generic-ln882h
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+packages:
+  midi: !include common.yaml

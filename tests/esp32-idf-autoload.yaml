@@ -1,0 +1,46 @@
+# `midi` only auto-loaded by a transport (a test stub here), with no `midi:` block: it must validate, create no
+# virtual port, and its actions, triggers and condition must work on the transport's port.
+esphome:
+  name: midi-test-autoload
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+  - source:
+      type: local
+      path: components
+
+midi_test_stub:
+  - id: stub_a
+    thru: [stub_b]
+    on_note_on:
+      - then:
+          - logger.log:
+              format: "stub note on %u %u %u"
+              args: [channel, note, velocity]
+  - id: stub_b
+
+interval:
+  - interval: 10s
+    then:
+      - midi.inject:
+          id: stub_a
+          data: [0x90, 60, 100]
+      - midi.send_control_change:
+          id: stub_b
+          control: 1
+          value: 2
+      - if:
+          condition:
+            midi.is_connected: stub_a
+          then:
+            - logger.log: "stub_a connected"
