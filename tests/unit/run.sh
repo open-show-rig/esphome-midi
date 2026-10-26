@@ -45,7 +45,7 @@ echo "== glue compile-only check (against $esphome_src)"
   "$here"/glue_compile_only.cpp "$src"/virtual_port.cpp
 echo "== glue tests (against $esphome_src)"
 "$cxx" "${flags[@]}" "${glue_includes[@]}" \
-  "$here"/test_main.cpp "$here"/glue_check.cpp "$here"/host_stub/log_stub.cpp \
+  "$here"/test_main.cpp "$here"/glue_check.cpp "$here"/host_stub/core_stubs.cpp \
   "$src"/midi_port.cpp "$src"/midi_parser.cpp "$src"/midi_encoder.cpp \
   -o "$build/glue_tests"
 # ESPHome's CallbackManager never frees large callbacks (firmware objects live forever), so leak checks are off.
