@@ -21,7 +21,6 @@ void MidiPort::setup_midi_port_() {
 }
 
 void MidiPort::dump_midi_port_config_(const char *tag) const {
-  const MidiParserStats &p = this->rx_parser_.stats();
   ESP_LOGCONFIG(tag,
                 "  SysEx max length: %u\n"
                 "  Note-on velocity 0 as note-off: %s\n"
@@ -31,8 +30,8 @@ void MidiPort::dump_midi_port_config_(const char *tag) const {
   ESP_LOGCONFIG(tag,
                 "  Counters: rx %" PRIu32 ", tx %" PRIu32 ", parse errors %" PRIu32 ", SysEx truncated %" PRIu32
                 ", dropped loops %" PRIu32 ", tx dropped %" PRIu32,
-                this->stats_.rx_messages, this->stats_.tx_messages, p.errors(), p.sysex_truncated,
-                this->stats_.dropped_reentrant, this->stats_.tx_dropped);
+                this->stats_.rx_messages, this->stats_.tx_messages, this->rx_parser_.stats().errors(),
+                this->rx_parser_.stats().sysex_truncated, this->stats_.dropped_reentrant, this->stats_.tx_dropped);
 }
 
 void MidiPort::add_thru_target(MidiPort *target) {

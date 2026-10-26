@@ -77,7 +77,8 @@ As of the first version, the compile tests had **not** been run (the `esphome` w
 
 - Codec files include standard headers only; never `esphome/...`, never Arduino.
 - No allocation in the receive or send paths after setup. The only exceptions: lambdas returning
-  `std::vector` in actions, and `on_send` for a SysEx longer than `sysex_max_length`.
+  `std::vector` in actions, and `on_send` / `on_sysex` growing their vector once for a SysEx longer than
+  `sysex_max_length` (possible when a complete F0…F7 payload is sent to a loopback port).
 - Triggers always fire on the main loop.
 - Use only ESPHome APIs present in 2026.10.0 (the `reference/esphome` checkout is newer; check the tag on GitHub
   before using something recent).
