@@ -1,0 +1,142 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "esphome/core/helpers.h"
+
+#include "midi_encoder.h"
+#include "midi_message.h"
+#include "midi_parser.h"
+
+namespace esphome::midi {
+
+static constexpr uint16_t DEFAULT_SYSEX_MAX_LENGTH = 128;
+
+/// Counters kept by every port. They wrap around at 2^32.
+struct MidiPortStats {
+  /// Messages dispatched to triggers (received, injected, or looped back).
+  uint32_t rx_messages{0};
+  /// Messages handed to the transport (sent by actions, send_bytes() and thru).
+  uint32_t tx_messages{0};
+  /// Messages and bytes dropped because they arrived while this port was already dispatching (loops).
+  uint32_t dropped_reentrant{0};
+  /// Messages that could not be sent: invalid, or SysEx that did not fit the TX buffer.
+  uint32_t tx_dropped{0};
+};
+
+/// Base of every MIDI port: virtual ports and transports.
+///
+/// A mixin, not a Component: transports derive from Component (and often another ESPHome base) and from MidiPort.
+/// All public methods and the receive_*() helpers must be called on the main loop.
+///
+/// Receive path: transport -> receive_*() -> (parser) -> callbacks/triggers -> thru targets.
+/// Send path: send() -> send_message_() (implemented by the transport).
+class MidiPort {
+ public:
+  MidiPort() : rx_listener_(this), tx_listener_(this) {}
+  virtual ~MidiPort() = default;
+  MidiPort(const MidiPort &) = delete;
+  MidiPort &operator=(const MidiPort &) = delete;
+
+  // ---- Sending ----
+
+  /// Send one message out of this port.
+  void send(const MidiMessage &msg);
+  /// Send raw MIDI bytes. The bytes are parsed into messages first, so this works the same for every transport.
+  /// A message may span several calls (e.g. a long SysEx).
+  void send_bytes(const uint8_t *data, size_t length);
+  /// Send a SysEx message. Adds the leading 0xF0 and the trailing 0xF7 if they are missing.
+  void send_sysex(const uint8_t *data, size_t length);
+
+  // ---- Receive path ----
+
+  /// Push raw MIDI bytes into this port's receive path, as if the transport had received them.
+  void inject(const uint8_t *data, size_t length) { this->receive_bytes_(data, length); }
+  /// Push one message into this port's receive path, as if the transport had received it.
+  void inject(const MidiMessage &msg) { this->receive_message_(msg); }
+
+  /// Register a callback for every received message. The message (and any SysEx view) is only valid during the
+  /// call.
+  template<typename F> void add_on_message_callback(F &&callback) {
+    this->message_callback_.add(std::forward<F>(callback));
+  }
+
+  /// Forward every message received on this port out of `target`. Forwarded messages are only sent: they are
+  /// never received by `target`, so A <-> B thru does not loop.
+  void add_thru_target(MidiPort *target);
+
+  /// Transports with sessions (BLE, USB, RTP) override this.
+  virtual bool is_connected() const { return true; }
+
+  // ---- Configuration ----
+
+  /// Largest SysEx message kept, including F0 and F7. Set before setup.
+  void set_sysex_max_length(uint16_t length) { this->sysex_max_length_ = length; }
+  uint16_t get_sysex_max_length() const { return this->sysex_max_length_; }
+  void set_note_on_velocity_zero_as_note_off(bool value) { this->velocity_zero_as_note_off_ = value; }
+  bool get_note_on_velocity_zero_as_note_off() const { return this->velocity_zero_as_note_off_; }
+
+  const MidiPortStats &get_stats() const { return this->stats_; }
+  const MidiParserStats &get_rx_parser_stats() const { return this->rx_parser_.stats(); }
+
+ protected:
+  /// Implemented by the transport: put one message on the wire. `msg` is always valid. SysEx views are only
+  /// valid during the call.
+  virtual void send_message_(const MidiMessage &msg) = 0;
+
+  /// Call from the transport's setup(). Allocates the parser buffers.
+  void setup_midi_port_();
+  /// Call from the transport's dump_config().
+  void dump_midi_port_config_(const char *tag) const;
+
+  /// Stream transports: feed received bytes through the receive parser.
+  void receive_byte_(uint8_t byte) { this->receive_bytes_(&byte, 1); }
+  void receive_bytes_(const uint8_t *data, size_t length);
+  /// Packet transports with whole messages: dispatch directly, skipping the parser.
+  /// `origin` is the port the message first came from (default: this port); thru never sends back to it.
+  void receive_message_(const MidiMessage &msg, const MidiPort *origin = nullptr);
+
+  /// While a forwarded message is being sent by this port: the port it was first received on, else nullptr.
+  /// A loopback port passes it on to receive_message_() so the message is not forwarded back to its origin.
+  const MidiPort *get_forward_origin_() const { return this->forward_origin_; }
+
+  void dispatch_(const MidiMessage &msg, const MidiPort *origin);
+
+  class RxListener : public MidiParserListener {
+   public:
+    explicit RxListener(MidiPort *port) : port_(port) {}
+    void on_midi_message(const MidiMessage &msg) override { this->port_->dispatch_(msg, this->port_); }
+
+   protected:
+    MidiPort *port_;
+  };
+  class TxListener : public MidiParserListener {
+   public:
+    explicit TxListener(MidiPort *port) : port_(port) {}
+    void on_midi_message(const MidiMessage &msg) override;
+
+   protected:
+    MidiPort *port_;
+  };
+
+  RxListener rx_listener_;
+  TxListener tx_listener_;
+  MidiParser rx_parser_;
+  MidiParser tx_parser_;
+  std::unique_ptr<uint8_t[]> rx_sysex_buffer_;
+  std::unique_ptr<uint8_t[]> tx_sysex_buffer_;
+  CallbackManager<void(const MidiMessage &)> message_callback_;
+  std::vector<MidiPort *> thru_targets_;
+  const MidiPort *forward_origin_{nullptr};
+  MidiPortStats stats_{};
+  uint16_t sysex_max_length_{DEFAULT_SYSEX_MAX_LENGTH};
+  bool velocity_zero_as_note_off_{true};
+  bool in_dispatch_{false};
+  bool in_tx_parse_{false};
+};
+
+}  // namespace esphome::midi

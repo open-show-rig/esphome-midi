@@ -22,10 +22,28 @@ if [ -z "$cxx" ]; then
   exit 2
 fi
 
-"$cxx" -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Wshadow -fsanitize=address,undefined \
+flags=(-std=gnu++20 -O1 -g -Wall -Wextra -Werror -Wshadow -fsanitize=address,undefined)
+
+echo "== codec tests (standard headers only)"
+"$cxx" "${flags[@]}" \
   -I"$src" -I"$here" \
   "$here"/test_main.cpp "$here"/test_codec.cpp \
   "$src"/midi_parser.cpp "$src"/midi_encoder.cpp \
   -o "$build/codec_tests"
-
 "$build/codec_tests"
+
+# Glue tests: MidiPort, triggers, actions and the RX queue, built against ESPHome core headers on the host.
+# Set ESPHOME_SRC to an ESPHome source checkout; by default the workspace's reference/esphome is used.
+esphome_src="${ESPHOME_SRC:-$here/../../../reference/esphome}"
+if [ ! -f "$esphome_src/esphome/core/helpers.h" ]; then
+  echo "== glue tests skipped: no ESPHome source at $esphome_src (set ESPHOME_SRC)"
+  exit 0
+fi
+echo "== glue tests (against $esphome_src)"
+"$cxx" "${flags[@]}" -DESPHOME_LOG_LEVEL=7 \
+  -I"$here/host_stub" -I"$esphome_src" -I"$src" -I"$here" \
+  "$here"/test_main.cpp "$here"/glue_check.cpp "$here"/host_stub/log_stub.cpp \
+  "$src"/midi_port.cpp "$src"/midi_parser.cpp "$src"/midi_encoder.cpp \
+  -o "$build/glue_tests"
+# ESPHome's CallbackManager never frees large callbacks (firmware objects live forever), so leak checks are off.
+ASAN_OPTIONS=detect_leaks=0 "$build/glue_tests"

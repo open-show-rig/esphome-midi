@@ -1,0 +1,139 @@
+#include "midi_port.h"
+
+#include <cinttypes>
+
+#include "esphome/core/log.h"
+
+namespace esphome::midi {
+
+static const char *const TAG = "midi.port";
+
+void MidiPort::setup_midi_port_() {
+  const size_t len = this->sysex_max_length_;
+  if (len >= 2) {
+    this->rx_sysex_buffer_ = std::make_unique<uint8_t[]>(len);
+    this->tx_sysex_buffer_ = std::make_unique<uint8_t[]>(len);
+  }
+  this->rx_parser_.set_listener(&this->rx_listener_);
+  this->rx_parser_.set_sysex_buffer(this->rx_sysex_buffer_.get(), this->rx_sysex_buffer_ ? len : 0);
+  this->tx_parser_.set_listener(&this->tx_listener_);
+  this->tx_parser_.set_sysex_buffer(this->tx_sysex_buffer_.get(), this->tx_sysex_buffer_ ? len : 0);
+}
+
+void MidiPort::dump_midi_port_config_(const char *tag) const {
+  const MidiParserStats &p = this->rx_parser_.stats();
+  ESP_LOGCONFIG(tag,
+                "  SysEx max length: %u\n"
+                "  Note-on velocity 0 as note-off: %s\n"
+                "  Thru targets: %u",
+                static_cast<unsigned>(this->sysex_max_length_), YESNO(this->velocity_zero_as_note_off_),
+                static_cast<unsigned>(this->thru_targets_.size()));
+  ESP_LOGCONFIG(tag,
+                "  Counters: rx %" PRIu32 ", tx %" PRIu32 ", parse errors %" PRIu32 ", SysEx truncated %" PRIu32
+                ", dropped loops %" PRIu32 ", tx dropped %" PRIu32,
+                this->stats_.rx_messages, this->stats_.tx_messages, p.errors(), p.sysex_truncated,
+                this->stats_.dropped_reentrant, this->stats_.tx_dropped);
+}
+
+void MidiPort::add_thru_target(MidiPort *target) {
+  if (target == nullptr || target == this)
+    return;
+  this->thru_targets_.push_back(target);
+}
+
+void MidiPort::send(const MidiMessage &msg) {
+  if (!msg.is_valid() || (msg.is_sysex() && !MidiMessage::sysex(msg.sysex_data, msg.sysex_length).is_valid())) {
+    this->stats_.tx_dropped++;
+    return;
+  }
+  this->stats_.tx_messages++;
+  this->send_message_(msg);
+}
+
+void MidiPort::send_bytes(const uint8_t *data, size_t length) {
+  if (data == nullptr || length == 0)
+    return;
+  if (this->in_tx_parse_) {
+    // A send from inside a send (e.g. an on_send automation): the TX parser is busy.
+    this->stats_.dropped_reentrant++;
+    return;
+  }
+  this->in_tx_parse_ = true;
+  this->tx_parser_.feed(data, length);
+  this->in_tx_parse_ = false;
+}
+
+void MidiPort::send_sysex(const uint8_t *data, size_t length) {
+  if (data == nullptr || length == 0)
+    return;
+  const bool has_start = data[0] == 0xF0;
+  const bool has_end = data[length - 1] == 0xF7;
+  if (has_start && has_end) {
+    // Already complete: send straight from the caller's buffer, whatever its length.
+    this->send(MidiMessage::sysex(data, length));
+    return;
+  }
+  if (this->in_tx_parse_) {
+    this->stats_.dropped_reentrant++;
+    return;
+  }
+  // Add the missing framing through the TX parser, which copies into its pre-allocated buffer.
+  static constexpr uint8_t SYSEX_START = 0xF0;
+  static constexpr uint8_t SYSEX_END = 0xF7;
+  this->in_tx_parse_ = true;
+  this->tx_parser_.reset();
+  if (!has_start)
+    this->tx_parser_.feed(SYSEX_START);
+  this->tx_parser_.feed(data, length);
+  if (!has_end)
+    this->tx_parser_.feed(SYSEX_END);
+  this->in_tx_parse_ = false;
+}
+
+void MidiPort::TxListener::on_midi_message(const MidiMessage &msg) {
+  if (msg.sysex_truncated) {
+    ESP_LOGW(TAG, "SysEx to send is longer than sysex_max_length (%u); dropped",
+             static_cast<unsigned>(this->port_->sysex_max_length_));
+    this->port_->stats_.tx_dropped++;
+    return;
+  }
+  this->port_->send(msg);
+}
+
+void MidiPort::receive_bytes_(const uint8_t *data, size_t length) {
+  if (data == nullptr || length == 0)
+    return;
+  if (this->in_dispatch_) {
+    // Bytes injected from inside this port's own dispatch: the parser (and its SysEx buffer) is busy.
+    this->stats_.dropped_reentrant++;
+    return;
+  }
+  this->rx_parser_.feed(data, length);
+}
+
+void MidiPort::receive_message_(const MidiMessage &msg, const MidiPort *origin) {
+  if (!msg.is_valid())
+    return;
+  this->dispatch_(msg, origin != nullptr ? origin : this);
+}
+
+void MidiPort::dispatch_(const MidiMessage &msg, const MidiPort *origin) {
+  if (this->in_dispatch_) {
+    this->stats_.dropped_reentrant++;
+    return;
+  }
+  this->in_dispatch_ = true;
+  this->stats_.rx_messages++;
+  this->message_callback_.call(msg);
+  for (MidiPort *target : this->thru_targets_) {
+    if (target == origin)
+      continue;
+    const MidiPort *previous = target->forward_origin_;
+    target->forward_origin_ = origin;
+    target->send(msg);
+    target->forward_origin_ = previous;
+  }
+  this->in_dispatch_ = false;
+}
+
+}  // namespace esphome::midi
