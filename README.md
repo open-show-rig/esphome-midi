@@ -4,25 +4,25 @@ An [ESPHome](https://esphome.io) external component for MIDI 1.0. It is the base
 
 | Component | Repository | Transport |
 |---|---|---|
-| `midi` | `esphome_midi` (this repo) | none — virtual ports, shared codec and YAML API |
+| `midi` | `esphome_midi` (this repo) | none: virtual ports, shared codec and YAML API |
 | `midi_uart` | `esphome_midi_uart` | DIN / TRS MIDI over an ESPHome `uart` |
 
-`midi` on its own gives you **virtual MIDI ports**: internal buses for merging several transports into one
-place for automations, ad-hoc transports written in YAML (send over MQTT, ESP-NOW, Home Assistant events, …),
-and testing. Every transport component builds on the same base, so every port type has the same options,
-triggers and actions.
-
-> Status: work in progress. The API below describes the intended design and may still change.
+`midi` on its own gives you **virtual MIDI ports**: internal buses for merging several transports into one place
+for automations, ad-hoc transports written in YAML (send over MQTT, ESP-NOW, Home Assistant events, …), and
+testing. Every transport component builds on the same base, so every port type has the same options, triggers and
+actions.
 
 ## Features
 
 - A MIDI 1.0 parser and encoder written from the spec, with no Arduino dependency. Works with ESP-IDF.
-- Running status, real-time bytes inside any message (including SysEx), SysEx of configurable length
-  (truncated safely when too long), undefined and stray bytes dropped and counted.
+- Running status, real-time bytes inside any message (also inside SysEx), SysEx of configurable length (cut
+  safely when too long), undefined and stray bytes dropped and counted.
 - Triggers for every channel message type with channel / note / control filters, plus SysEx and real-time.
-- Actions to send every message type, raw bytes, and to inject bytes into a port's receive path.
-- MIDI thru between any ports, including between different transports, without loops.
-- Builds on every platform ESPHome supports (ESP32 with ESP-IDF or Arduino, ESP8266, RP2040, LibreTiny, host).
+- Actions to send every message type and raw bytes, and to inject bytes into a port's receive path.
+- MIDI thru between any ports, also between different transports, without loops.
+- No memory allocation while receiving or sending (buffers are allocated at boot).
+- Meant for every platform ESPHome supports: ESP32 (ESP-IDF or Arduino), ESP8266, RP2040, BK72xx, RTL87xx,
+  LN882x, nRF52 and host.
 
 ## Installation
 
@@ -40,52 +40,185 @@ midi:
     on_note_on:
       - then:
           - logger.log:
-              format: "Note on ch %u note %u vel %u"
+              format: "Note on: channel %u note %u velocity %u"
               args: [channel, note, velocity]
 ```
 
 ## Configuration variables
 
-Each entry in the `midi:` list is a virtual port. Every option except `loopback` and `on_send` is shared with
-all transport components.
+Each entry in the `midi:` list is a virtual port.
 
 - **id** (*Optional*, ID): The port ID, used by actions, conditions and `thru`.
-- **thru** (*Optional*, list of port IDs): Ports that every received message is forwarded to.
-- **sysex_max_length** (*Optional*, int, 4–8192): Largest SysEx message kept, in bytes, including the
-  `F0` and `F7`. Longer messages are cut and marked truncated. Default `128`.
+- **loopback** (*Optional*, boolean): Messages sent to this port are also received by it, so its triggers and
+  thru see them. Default `false`.
+- **on_send** (*Optional*, [Automation](https://esphome.io/automations/)): Runs for every message sent to this
+  port. See [Triggers](#triggers).
+
+Options shared by every MIDI port (virtual ports and all transports):
+
+- **thru** (*Optional*, list of port IDs): Ports that every message received on this port is sent out of. Ports of
+  any type can be listed.
+- **sysex_max_length** (*Optional*, int, 4–8192): Largest SysEx message kept, in bytes, including the `F0` and
+  `F7`. Longer messages received are cut to this length (the first bytes, then `F7`). Default `128`.
 - **note_on_velocity_zero_as_note_off** (*Optional*, boolean): Treat a note-on with velocity 0 as a note-off for
-  the `on_note_on` / `on_note_off` triggers. Default `true`.
-- **loopback** (*Optional*, boolean, virtual port only): Messages sent to this port are also received by it.
-  Default `false`.
+  `on_note_on` and `on_note_off`. `on_message` always sees the raw message. Default `true`.
+
+### How thru works
+
+- A forwarded message is only **sent** out of the target port. It is not received by it, so its triggers do not
+  run and its own thru list is not used. Two ports that thru to each other do not loop.
+- A message is never sent back out of the port it first came in on.
+- To run automations once for messages from several ports, thru them all into a virtual port with
+  `loopback: true` and put the automations there.
 
 ## Triggers
 
-Channel numbers are **1–16** everywhere.
+Channel numbers are **1–16** everywhere. Filters take one value or a list; a trigger with no filter runs for every
+message of its type.
 
 | Trigger | Lambda arguments | Filters |
 |---|---|---|
-| `on_message` | `const MidiMessage &msg` | — |
-| `on_note_on`, `on_note_off` | `channel`, `note`, `velocity` | `channel`, `note` |
-| `on_control_change` | `channel`, `control`, `value` | `channel`, `control` |
-| `on_program_change` | `channel`, `program` | `channel` |
-| `on_pitch_bend` | `channel`, `value` (−8192…8191) | `channel` |
-| `on_channel_pressure` | `channel`, `pressure` | `channel` |
-| `on_poly_pressure` | `channel`, `note`, `pressure` | `channel`, `note` |
-| `on_sysex` | `const std::vector<uint8_t> &data` (includes `F0`/`F7`) | — |
-| `on_realtime` | `type` | `type` |
-| `on_send` (virtual port only) | `const std::vector<uint8_t> &data`, `const MidiMessage &msg` | — |
+| `on_message` | `const midi::MidiMessage &msg` | — |
+| `on_note_on` | `uint8_t channel`, `uint8_t note`, `uint8_t velocity` | `channel`, `note` |
+| `on_note_off` | `uint8_t channel`, `uint8_t note`, `uint8_t velocity` | `channel`, `note` |
+| `on_control_change` | `uint8_t channel`, `uint8_t control`, `uint8_t value` | `channel`, `control` |
+| `on_program_change` | `uint8_t channel`, `uint8_t program` | `channel` |
+| `on_pitch_bend` | `uint8_t channel`, `int16_t value` (−8192…8191, 0 is center) | `channel` |
+| `on_channel_pressure` | `uint8_t channel`, `uint8_t pressure` | `channel` |
+| `on_poly_pressure` | `uint8_t channel`, `uint8_t note`, `uint8_t pressure` | `channel`, `note` |
+| `on_sysex` | `const std::vector<uint8_t> &data` (includes `F0` and `F7`) | — |
+| `on_realtime` | `midi::MidiType type` | `type`: `clock`, `start`, `continue`, `stop`, `active_sensing`, `reset` |
+| `on_send` (virtual port only) | `const std::vector<uint8_t> &data` (encoded bytes), `const midi::MidiMessage &msg` | — |
+
+```yaml
+midi:
+  - id: midi_bus
+    on_control_change:
+      - channel: [1, 10]
+        control: 7
+        then:
+          - logger.log:
+              format: "Volume %u on channel %u"
+              args: [value, channel]
+    on_realtime:
+      - type: [start, stop]
+        then:
+          - logger.log: "Transport changed"
+```
+
+MIDI clock arrives 24 times per quarter note (48 per second at 120 BPM). Keep `on_realtime` automations for
+`clock` very light, or leave `clock` out of the `type` filter.
+
+### `MidiMessage` in lambdas
+
+`msg.status`, `msg.data1`, `msg.data2`, `msg.type()` (a `midi::MidiType`), `msg.channel()` (1–16, 0 for system
+messages), `msg.note()`, `msg.velocity()`, `msg.control()`, `msg.value()`, `msg.program()`, `msg.pressure()`,
+`msg.pitch_bend()`, `msg.song_position()`, `msg.is_channel_message()`, `msg.is_system_common()`,
+`msg.is_realtime()`, `msg.is_sysex()`. For SysEx, `msg.sysex_data` / `msg.sysex_length` point at the whole message
+and are only valid during the trigger; `msg.sysex_truncated` says it was cut.
 
 ## Actions
 
-All actions take `id` (any MIDI port) and templatable values.
+All actions take `id` (any MIDI port: virtual or transport; may be left out when there is only one port) and
+templatable values. `channel` defaults to `1`.
 
-`midi.send_note_on`, `midi.send_note_off`, `midi.send_control_change`, `midi.send_program_change`,
-`midi.send_pitch_bend`, `midi.send_channel_pressure`, `midi.send_poly_pressure`, `midi.send_sysex`,
-`midi.send_realtime`, `midi.send_raw`, `midi.inject`.
+| Action | Options |
+|---|---|
+| `midi.send_note_on` | `channel`, `note`, `velocity` (default `127`) |
+| `midi.send_note_off` | `channel`, `note`, `velocity` (default `0`) |
+| `midi.send_control_change` | `channel`, `control`, `value` |
+| `midi.send_program_change` | `channel`, `program` |
+| `midi.send_pitch_bend` | `channel`, `value` (−8192…8191, default `0`) |
+| `midi.send_channel_pressure` | `channel`, `pressure` |
+| `midi.send_poly_pressure` | `channel`, `note`, `pressure` |
+| `midi.send_sysex` | `data`: list of bytes or a lambda returning `std::vector<uint8_t>`. `F0`/`F7` are added when missing. |
+| `midi.send_realtime` | `type`: `clock`, `start`, `continue`, `stop`, `active_sensing`, `reset` |
+| `midi.send_raw` | `data`: raw MIDI bytes (list or lambda). Parsed first, so any port type can send them. |
+| `midi.inject` | `data`: raw MIDI bytes pushed into the port's **receive** path, as if they had arrived. |
+
+`midi.send_sysex`, `midi.send_raw`, `midi.inject` and `midi.send_realtime` also take their value directly:
+
+```yaml
+- midi.send_note_on:
+    id: midi_bus
+    channel: 10
+    note: 36
+    velocity: !lambda return id(level);
+- midi.send_sysex:
+    id: midi_bus
+    data: [0x7E, 0x7F, 0x06, 0x01]   # identity request; F0/F7 added
+- midi.send_raw:
+    id: midi_bus
+    data: [0xB0, 0x7B, 0x00]          # all notes off, channel 1
+- midi.inject:
+    id: midi_bus
+    data: !lambda "return {0x90, 60, 100};"
+```
 
 ## Conditions
 
-`midi.is_connected` (`id`).
+- `midi.is_connected` (`id`): true when the port has a connected peer. Virtual ports and UART ports are always
+  connected; session-based transports (BLE, USB, RTP) report their session state.
+
+## Examples
+
+### Ad-hoc transport over MQTT
+
+```yaml
+midi:
+  - id: mqtt_midi
+    on_send:
+      - mqtt.publish:
+          topic: midi/out
+          payload: !lambda |-
+            std::string hex;
+            char buf[4];
+            for (uint8_t b : data) { snprintf(buf, sizeof(buf), "%02X ", b); hex += buf; }
+            return hex;
+
+mqtt:
+  on_message:
+    - topic: midi/in
+      then:
+        - midi.inject:
+            id: mqtt_midi
+            data: !lambda |-
+              std::vector<uint8_t> out;
+              for (size_t i = 0; i + 1 < x.size(); i += 3) out.push_back(strtoul(x.substr(i, 2).c_str(), nullptr, 16));
+              return out;
+```
+
+### One place for automations from several transports
+
+```yaml
+midi:
+  - id: midi_bus
+    loopback: true
+    on_note_on:
+      - then:
+          - light.turn_on: stage_light
+
+midi_uart:
+  - id: din_in
+    uart_id: uart_midi
+    thru: [midi_bus]
+```
+
+## Counters and debugging
+
+Each port logs its settings and counters in its config dump. From a lambda: `id(port).get_stats()` (`rx_messages`,
+`tx_messages`, `dropped_reentrant`, `tx_dropped`) and `id(port).get_rx_parser_stats()` (`errors()`,
+`stray_data_bytes`, `invalid_status_bytes`, `sysex_truncated`, `sysex_unterminated`).
+
+## Limitations
+
+- MIDI 1.0 only. MIDI 2.0 / UMP is not supported yet (the API leaves room for it).
+- A message received while the same port is still handling a message (for example a loopback port that sends to
+  itself from its own trigger) is dropped and counted in `dropped_reentrant`, to prevent endless loops.
+- `midi.send_sysex` with data that lacks `F0`/`F7` and is longer than `sysex_max_length` is dropped (a warning is
+  logged). Data that already starts with `F0` and ends with `F7` is sent whatever its length.
+- Each port allocates two `sysex_max_length` buffers at boot (receive and send), plus one for each `on_sysex` and
+  `on_send` trigger. Keep `sysex_max_length` modest on ESP8266.
 
 ## License
 

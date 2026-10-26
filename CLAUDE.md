@@ -17,17 +17,24 @@ below. Changing that contract means updating every transport.
 
 ```
 components/midi/
-  midi_message.h          codec: MidiType, MidiMessage, length helpers (std headers only)
-  midi_parser.h/.cpp      codec: byte-stream parser (std headers only)
-  midi_encoder.h/.cpp     codec: stateless and running-status encoders (std headers only)
-  midi_port.h/.cpp        ESPHome glue: MidiPort mixin
-  midi_rx_queue.h         cross-task receive queue for transports with callbacks in other tasks
-  virtual_port.h/.cpp     VirtualMidiPort
-  automation.h            triggers, actions, condition
-  __init__.py             schema, register_midi_port(), actions, condition
+  midi_message.h          codec: MidiType, MidiMessage, length helpers           (standard headers only)
+  midi_parser.h/.cpp      codec: byte-stream parser, MidiParserStats              (standard headers only)
+  midi_encoder.h/.cpp     codec: MidiEncoder (stateless), MidiStreamEncoder       (standard headers only)
+  midi_port.h/.cpp        MidiPort mixin: send/receive paths, thru, counters
+  midi_rx_queue.h         MidiRxQueue: other task -> main loop byte queue (ESPHome LockFreeQueue)
+  automation.h            triggers (with filters), actions, IsConnectedCondition
+  virtual_port.h/.cpp     VirtualMidiPort, SendTrigger
+  __init__.py             schema, register_midi_port(), virtual port codegen, actions, condition
 tests/
-  unit/                   host unit tests for the codec (run.sh)
-  *.yaml                  compile tests, one per target
+  unit/run.sh             builds and runs the host tests (codec, then glue)
+  unit/test_codec.cpp     codec tests (standard headers only)
+  unit/glue_check.cpp     MidiPort/trigger/action/queue tests against ESPHome core headers
+  unit/glue_compile_only.cpp  compile-only check of VirtualMidiPort (needs Component, not linked)
+  unit/host_stub/         stub defines.h and the two core functions the glue tests link against
+  common.yaml             shared compile-test config (every trigger, action, condition, thru)
+  <target>.yaml           one per platform, includes common.yaml
+  esp32-idf-autoload.yaml midi only auto-loaded by a test stub transport, no midi: block
+  components/midi_test_stub/  test-only transport used by the autoload test
 ```
 
 ## Contract transports rely on (do not break)
@@ -35,29 +42,44 @@ tests/
 C++ (`esphome::midi`):
 - Transport class: `class X : public Component, public midi::MidiPort` (plus e.g. `uart::UARTDevice`).
   `MidiPort` is **not** a `Component`.
-- Override `void send_message_(const MidiMessage &msg)`; optionally `bool is_connected() const`.
-- Call `this->setup_midi_port_()` from `setup()` (allocates parser buffers) and
+- Override `void send_message_(const MidiMessage &msg)` (the message is always valid; SysEx views only live for the
+  call). Optionally override `bool is_connected() const`.
+- Call `this->setup_midi_port_()` from `setup()` (allocates the RX/TX SysEx buffers) and
   `this->dump_midi_port_config_(TAG)` from `dump_config()`.
-- Receive with `receive_byte_()` / `receive_bytes_()` (stream) or `receive_message_()` (whole messages).
-  These must be called on the main loop. Other tasks push into a `MidiRxQueue` and `loop()` drains it.
-- `MidiMessage` SysEx views are valid only during dispatch.
+- Receive with `receive_byte_()` / `receive_bytes_()` (stream, through the parser) or
+  `receive_message_(msg)` (whole messages). Main loop only. Other tasks push into a `MidiRxQueue<SLOTS, CHUNK>`
+  (include `midi_rx_queue.h`) and `loop()` drains it into `receive_bytes_()`.
+- Dispatch order: `on_message`/trigger callbacks, then thru targets. Thru sends only; never back to the origin;
+  re-entrant receive is dropped and counted.
+- `MidiStreamEncoder` provides optional TX running status for stream transports.
 
 Python (`from esphome.components import midi`):
-- `midi.MidiPort` (class for `cg` declarations), `midi.MIDI_PORT_SCHEMA` (extend it),
-  `await midi.register_midi_port(var, config)`.
+- `midi.MidiPort` (declare transport classes with it as a parent so `cv.use_id(MidiPort)` accepts them),
+  `midi.MIDI_PORT_SCHEMA` (extend it), `await midi.register_midi_port(var, config)` (needs `CONF_ID` in config).
 - Transport sets `AUTO_LOAD = ["midi"]`, `MULTI_CONF = True`.
 - `midi` uses `MULTI_CONF_NO_DEFAULT = True` so that auto-loading it without a `midi:` block creates no port.
+- Trigger, action and option names in YAML are public API. Keep them additive (MIDI 2.0 later adds keys such as
+  `value_32`, never renames).
 
 ## Tests
 
 From the workspace root:
-- Codec unit tests: `bash esphome_midi/tests/unit/run.sh`
-- Compile tests: `esphome compile esphome_midi/tests/<target>.yaml`
+- Host tests: `bash esphome_midi/tests/unit/run.sh` (codec always; glue tests when `reference/esphome` or
+  `$ESPHOME_SRC` has an ESPHome checkout). Uses ASan + UBSan.
+- Compile tests: `esphome compile esphome_midi/tests/<target>.yaml` (`esphome config …` for validation only).
+  Targets: esp32-idf, esp32-arduino, esp8266, rp2040, bk72xx, rtl87xx, ln882x, nrf52, host, esp32-idf-autoload.
+- CI would need the YAMLs' `external_components` switched to git sources.
+
+As of the first version, the compile tests had **not** been run (the `esphome` wrapper needed a TTY); see
+`../PROGRESS.md`. Run them before trusting the Python side.
 
 ## Conventions
 
 - Codec files include standard headers only; never `esphome/...`, never Arduino.
-- No allocation in the receive or send paths after setup. Buffers are allocated in `setup_midi_port_()`.
+- No allocation in the receive or send paths after setup. The only exceptions: lambdas returning
+  `std::vector` in actions, and `on_send` for a SysEx longer than `sysex_max_length`.
 - Triggers always fire on the main loop.
+- Use only ESPHome APIs present in 2026.10.0 (the `reference/esphome` checkout is newer; check the tag on GitHub
+  before using something recent).
 - Keep `README.md` in sync with the implemented API.
 - No LICENSE file until Brandon picks one.
