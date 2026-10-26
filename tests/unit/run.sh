@@ -39,9 +39,12 @@ if [ ! -f "$esphome_src/esphome/core/helpers.h" ]; then
   echo "== glue tests skipped: no ESPHome source at $esphome_src (set ESPHOME_SRC)"
   exit 0
 fi
+glue_includes=(-DESPHOME_LOG_LEVEL=7 -I"$here/host_stub" -I"$esphome_src" -I"$src" -I"$here")
+echo "== glue compile-only check (against $esphome_src)"
+"$cxx" "${flags[@]}" "${glue_includes[@]}" -fsyntax-only \
+  "$here"/glue_compile_only.cpp "$src"/virtual_port.cpp
 echo "== glue tests (against $esphome_src)"
-"$cxx" "${flags[@]}" -DESPHOME_LOG_LEVEL=7 \
-  -I"$here/host_stub" -I"$esphome_src" -I"$src" -I"$here" \
+"$cxx" "${flags[@]}" "${glue_includes[@]}" \
   "$here"/test_main.cpp "$here"/glue_check.cpp "$here"/host_stub/log_stub.cpp \
   "$src"/midi_port.cpp "$src"/midi_parser.cpp "$src"/midi_encoder.cpp \
   -o "$build/glue_tests"

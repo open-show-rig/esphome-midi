@@ -239,6 +239,42 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
         cg.add(var.add_thru_target(target))
 
 
+# ---------------------------------------------------------------- Virtual port (the `midi:` block)
+
+CONF_LOOPBACK = "loopback"
+CONF_ON_SEND = "on_send"
+
+VirtualMidiPort = midi_ns.class_("VirtualMidiPort", cg.Component, MidiPort)
+SendTrigger = midi_ns.class_(
+    "SendTrigger",
+    automation.Trigger.template(ByteVectorConstRef, MidiMessageConstRef),
+)
+
+CONFIG_SCHEMA = (
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.declare_id(VirtualMidiPort),
+            cv.Optional(CONF_LOOPBACK, default=False): cv.boolean,
+            cv.Optional(CONF_ON_SEND): _trigger_schema(SendTrigger),
+        }
+    )
+    .extend(MIDI_PORT_SCHEMA)
+    .extend(cv.COMPONENT_SCHEMA)
+)
+
+
+async def to_code(config: ConfigType) -> None:
+    var = cg.new_Pvariable(config[CONF_ID])
+    await cg.register_component(var, config)
+    cg.add(var.set_loopback(config[CONF_LOOPBACK]))
+    await register_midi_port(var, config)
+    for conf in config.get(CONF_ON_SEND, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
+        await automation.build_automation(
+            trigger, [(ByteVectorConstRef, "data"), (MidiMessageConstRef, "msg")], conf
+        )
+
+
 # ---------------------------------------------------------------- Actions
 
 SendNoteOnAction = midi_ns.class_("SendNoteOnAction", automation.Action)
