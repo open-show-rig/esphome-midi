@@ -222,4 +222,10 @@ Each port logs its settings and counters in its config dump. From a lambda: `id(
 
 ## License
 
-Not yet chosen.
+This project is licensed under the same dual-license
+arrangement as ESPHome:
+
+- C++ runtime code: GPL-3.0-only
+- Python and other files: MIT
+
+See [LICENSE](LICENSE) for details.

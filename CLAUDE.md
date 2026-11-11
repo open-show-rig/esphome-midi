@@ -83,4 +83,3 @@ As of the first version, the compile tests had **not** been run (the `esphome` w
 - Use only ESPHome APIs present in 2026.10.0 (the `reference/esphome` checkout is newer; check the tag on GitHub
   before using something recent).
 - Keep `README.md` in sync with the implemented API.
-- No LICENSE file until Brandon picks one.
