@@ -16,7 +16,7 @@ from esphome.const import (
 from esphome.core import EsphomeError
 from esphome.types import ConfigType
 
-CODEOWNERS = []
+CODEOWNERS = ["@bibach"]
 DOMAIN = "midi"
 MULTI_CONF = True
 # A transport auto-loads this component; that must not create a virtual port.
