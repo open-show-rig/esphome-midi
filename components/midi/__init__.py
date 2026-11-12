@@ -188,7 +188,7 @@ MIDI_PORT_SCHEMA = cv.Schema(
 )
 
 
-async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
+async def register_midi_port(var: cg.MockObj, config: ConfigType, warn_on_self_thru=True) -> None:
     """Apply the shared MIDI port options, triggers and thru targets to `var`.
 
     Call from a transport's to_code() after creating the component. `config` must have been validated with a
@@ -233,8 +233,8 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
         await automation.build_automation(trigger, [(MidiType, "type")], conf)
 
     for target_id in config.get(CONF_THRU, []):
-        if target_id.id == config[CONF_ID].id:
-            raise EsphomeError(f"MIDI port '{target_id.id}' cannot list itself in thru")
+        if warn_on_self_thru and target_id.id == config[CONF_ID].id:
+            cv.warning(f"MIDI port '{target_id.id}' lists itself in 'thru', which could cause message loops")
         target = await cg.get_variable(target_id)
         cg.add(var.add_thru_target(target))
 
@@ -250,7 +250,14 @@ SendTrigger = midi_ns.class_(
     automation.Trigger.template(ByteVectorConstRef, MidiMessageConstRef),
 )
 
-CONFIG_SCHEMA = (
+def validate_loopback(config):
+    """Throw a fatal error on loopback with self-thru."""
+    midi_id = config[CONF_ID]
+    if config.get(CONF_LOOPBACK, False) and midi_id in config.get(CONF_THRU, []):
+        raise cv.Invalid(f"MIDI port '{midi_id}' lists itself in 'thru' and enables 'loopback', which causes message loops", path=[CONF_THRU])
+    return config
+
+CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(VirtualMidiPort),
@@ -259,7 +266,8 @@ CONFIG_SCHEMA = (
         }
     )
     .extend(MIDI_PORT_SCHEMA)
-    .extend(cv.COMPONENT_SCHEMA)
+    .extend(cv.COMPONENT_SCHEMA),
+    validate_loopback
 )
 
 
@@ -267,7 +275,7 @@ async def to_code(config: ConfigType) -> None:
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     cg.add(var.set_loopback(config[CONF_LOOPBACK]))
-    await register_midi_port(var, config)
+    await register_midi_port(var, config, False)
     for conf in config.get(CONF_ON_SEND, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
         await automation.build_automation(

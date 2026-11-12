@@ -35,7 +35,7 @@ void MidiPort::dump_midi_port_config_(const char *tag) const {
 }
 
 void MidiPort::add_thru_target(MidiPort *target) {
-  if (target == nullptr || target == this)
+  if (target == nullptr)
     return;
   this->thru_targets_.push_back(target);
 }
@@ -125,8 +125,6 @@ void MidiPort::dispatch_(const MidiMessage &msg, const MidiPort *origin) {
   this->stats_.rx_messages++;
   this->message_callback_.call(msg);
   for (MidiPort *target : this->thru_targets_) {
-    if (target == origin)
-      continue;
     const MidiPort *previous = target->forward_origin_;
     target->forward_origin_ = origin;
     target->send(msg);
