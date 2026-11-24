@@ -1,5 +1,7 @@
 """MIDI 1.0 base component: codec, MidiPort, virtual ports and the YAML API shared by every MIDI port."""
 
+import logging
+
 from esphome import automation
 import esphome.codegen as cg
 import esphome.config_validation as cv
@@ -13,8 +15,9 @@ from esphome.const import (
     CONF_TYPE,
     CONF_VALUE,
 )
-from esphome.core import EsphomeError
 from esphome.types import ConfigType
+
+_LOGGER = logging.getLogger(__name__)
 
 CODEOWNERS = ["@bibach"]
 DOMAIN = "midi"
@@ -167,32 +170,62 @@ def _trigger_schema(trigger_class, extra=None):
     )
 
 
-MIDI_PORT_SCHEMA = cv.Schema(
-    {
-        cv.Optional(CONF_THRU): cv.ensure_list(cv.use_id(MidiPort)),
-        cv.Optional(CONF_SYSEX_MAX_LENGTH, default=128): cv.int_range(
-            min=4, max=8192
-        ),
-        cv.Optional(CONF_NOTE_ON_VELOCITY_ZERO_AS_NOTE_OFF, default=True): cv.boolean,
-        cv.Optional(CONF_ON_MESSAGE): _trigger_schema(MessageTrigger),
-        **{
-            cv.Optional(key): _trigger_schema(cls, {**_CHANNEL_FILTER, **extra})
-            for key, (cls, _, extra, _) in _CHANNEL_TRIGGERS.items()
-        },
-        cv.Optional(CONF_ON_SYSEX): _trigger_schema(SysexTrigger),
-        cv.Optional(CONF_ON_REALTIME): _trigger_schema(
-            RealtimeTrigger,
-            {cv.Optional(CONF_TYPE): cv.ensure_list(validate_realtime_type)},
-        ),
-    }
-)
+def _has_self_thru(config: ConfigType) -> bool:
+    midi_id = config.get(CONF_ID)
+    if midi_id is None or midi_id.id is None:
+        return False
+    return any(target_id.id == midi_id.id for target_id in config.get(CONF_THRU, []))
 
 
-async def register_midi_port(var: cg.MockObj, config: ConfigType, warn_on_self_thru=True) -> None:
+def _warn_on_self_thru(config: ConfigType) -> ConfigType:
+    if _has_self_thru(config):
+        _LOGGER.warning(
+            "MIDI port '%s' lists itself in 'thru', which could cause message loops",
+            config[CONF_ID].id,
+        )
+    return config
+
+
+def midi_port_schema(*, warn_on_self_thru: bool = True) -> cv.Schema:
+    """Return the shared MIDI port schema.
+
+    Set ``warn_on_self_thru=False`` for transports where RX and TX are independent (e.g. DIN/TRS UART)
+    and self-thru is a normal soft-thru pattern.
+    """
+    schema = cv.Schema(
+        {
+            cv.Optional(CONF_THRU): cv.ensure_list(cv.use_id(MidiPort)),
+            cv.Optional(CONF_SYSEX_MAX_LENGTH, default=128): cv.int_range(
+                min=4, max=8192
+            ),
+            cv.Optional(
+                CONF_NOTE_ON_VELOCITY_ZERO_AS_NOTE_OFF, default=True
+            ): cv.boolean,
+            cv.Optional(CONF_ON_MESSAGE): _trigger_schema(MessageTrigger),
+            **{
+                cv.Optional(key): _trigger_schema(cls, {**_CHANNEL_FILTER, **extra})
+                for key, (cls, _, extra, _) in _CHANNEL_TRIGGERS.items()
+            },
+            cv.Optional(CONF_ON_SYSEX): _trigger_schema(SysexTrigger),
+            cv.Optional(CONF_ON_REALTIME): _trigger_schema(
+                RealtimeTrigger,
+                {cv.Optional(CONF_TYPE): cv.ensure_list(validate_realtime_type)},
+            ),
+        }
+    )
+    if warn_on_self_thru:
+        schema = schema.add_extra(_warn_on_self_thru)
+    return schema
+
+
+MIDI_PORT_SCHEMA = midi_port_schema()
+
+
+async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
     """Apply the shared MIDI port options, triggers and thru targets to `var`.
 
     Call from a transport's to_code() after creating the component. `config` must have been validated with a
-    schema that extends MIDI_PORT_SCHEMA.
+    schema that extends MIDI_PORT_SCHEMA (or midi_port_schema(...)).
     """
     # Options first: trigger constructors read sysex_max_length.
     cg.add(var.set_sysex_max_length(config[CONF_SYSEX_MAX_LENGTH]))
@@ -233,8 +266,6 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType, warn_on_self_t
         await automation.build_automation(trigger, [(MidiType, "type")], conf)
 
     for target_id in config.get(CONF_THRU, []):
-        if warn_on_self_thru and target_id.id == config[CONF_ID].id:
-            cv.warning(f"MIDI port '{target_id.id}' lists itself in 'thru', which could cause message loops")
         target = await cg.get_variable(target_id)
         cg.add(var.add_thru_target(target))
 
@@ -250,14 +281,19 @@ SendTrigger = midi_ns.class_(
     automation.Trigger.template(ByteVectorConstRef, MidiMessageConstRef),
 )
 
-def validate_loopback(config):
+
+def validate_loopback(config: ConfigType) -> ConfigType:
     """Throw a fatal error on loopback with self-thru."""
-    midi_id = config[CONF_ID]
-    if config.get(CONF_LOOPBACK, False) and midi_id in config.get(CONF_THRU, []):
-        raise cv.Invalid(f"MIDI port '{midi_id}' lists itself in 'thru' and enables 'loopback', which causes message loops", path=[CONF_THRU])
+    if config.get(CONF_LOOPBACK, False) and _has_self_thru(config):
+        raise cv.Invalid(
+            f"MIDI port '{config[CONF_ID].id}' lists itself in 'thru' and enables 'loopback', "
+            "which causes message loops",
+            path=[CONF_THRU],
+        )
     return config
 
-CONFIG_SCHEMA = cv.All(
+
+CONFIG_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(VirtualMidiPort),
@@ -265,9 +301,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ON_SEND): _trigger_schema(SendTrigger),
         }
     )
-    .extend(MIDI_PORT_SCHEMA)
-    .extend(cv.COMPONENT_SCHEMA),
-    validate_loopback
+    .extend(midi_port_schema(warn_on_self_thru=False))
+    .extend(cv.COMPONENT_SCHEMA)
+    .add_extra(validate_loopback)
 )
 
 
@@ -275,7 +311,7 @@ async def to_code(config: ConfigType) -> None:
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     cg.add(var.set_loopback(config[CONF_LOOPBACK]))
-    await register_midi_port(var, config, False)
+    await register_midi_port(var, config)
     for conf in config.get(CONF_ON_SEND, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
         await automation.build_automation(
