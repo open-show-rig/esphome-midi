@@ -93,6 +93,7 @@ midi:
   - id: midi_out
     sysex_max_length: 64
     note_on_velocity_zero_as_note_off: false
+    allow_thru_echo: true
     on_send:
       - then:
           - lambda: |-

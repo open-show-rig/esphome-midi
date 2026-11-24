@@ -25,6 +25,7 @@ MULTI_CONF = True
 # A transport auto-loads this component; that must not create a virtual port.
 MULTI_CONF_NO_DEFAULT = True
 
+CONF_ALLOW_THRU_ECHO = "allow_thru_echo"
 CONF_CONTROL = "control"
 CONF_NOTE = "note"
 CONF_NOTE_ON_VELOCITY_ZERO_AS_NOTE_OFF = "note_on_velocity_zero_as_note_off"
@@ -178,10 +179,12 @@ def _has_self_thru(config: ConfigType) -> bool:
 
 
 def _warn_on_self_thru(config: ConfigType) -> ConfigType:
-    if _has_self_thru(config):
+    if _has_self_thru(config) and not config.get(CONF_ALLOW_THRU_ECHO, False):
         _LOGGER.warning(
-            "MIDI port '%s' lists itself in 'thru', which could cause message loops",
+            "MIDI port '%s' lists itself in 'thru', which could cause message loops "
+            "(set %s: true to suppress this warning)",
             config[CONF_ID].id,
+            CONF_ALLOW_THRU_ECHO,
         )
     return config
 
@@ -195,6 +198,7 @@ def midi_port_schema(*, warn_on_self_thru: bool = True) -> cv.Schema:
     schema = cv.Schema(
         {
             cv.Optional(CONF_THRU): cv.ensure_list(cv.use_id(MidiPort)),
+            cv.Optional(CONF_ALLOW_THRU_ECHO, default=False): cv.boolean,
             cv.Optional(CONF_SYSEX_MAX_LENGTH, default=128): cv.int_range(
                 min=4, max=8192
             ),
@@ -234,6 +238,7 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
             config[CONF_NOTE_ON_VELOCITY_ZERO_AS_NOTE_OFF]
         )
     )
+    cg.add(var.set_allow_thru_echo(config[CONF_ALLOW_THRU_ECHO]))
 
     for conf in config.get(CONF_ON_MESSAGE, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)

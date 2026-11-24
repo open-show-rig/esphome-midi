@@ -58,6 +58,9 @@ Options shared by every MIDI port (virtual ports and all transports):
 
 - **thru** (*Optional*, list of port IDs): Ports that every message received on this port is sent out of. Ports of
   any type can be listed.
+- **allow_thru_echo** (*Optional*, boolean): Allow messages that originated on this port to be forwarded back out
+  of this port through an intermediate loopback bus, and suppress the config validation warning when this port
+  lists itself in `thru`. Default `false`.
 - **sysex_max_length** (*Optional*, int, 4–8192): Largest SysEx message kept, in bytes, including the `F0` and
   `F7`. Longer messages received are cut to this length (the first bytes, then `F7`). Default `128`.
 - **note_on_velocity_zero_as_note_off** (*Optional*, boolean): Treat a note-on with velocity 0 as a note-off for
@@ -67,10 +70,12 @@ Options shared by every MIDI port (virtual ports and all transports):
 
 - A forwarded message is only **sent** out of the target port. It is not received by it, so its triggers do not
   run and its own thru list is not used. Two ports that thru to each other do not loop.
-- A port may list itself in `thru` (soft-thru), which is useful for daisy-chaining serial MIDI ports whose input
-  and output connect to different devices. Transports where input and output connect to the same peer emit a
-  validation warning; virtual ports with `loopback: true` reject self-thru as a validation error because it would
-  cause message loops.
+- A port may list itself in `thru` (direct soft-thru), which is useful for daisy-chaining serial MIDI ports whose
+  input and output connect to different devices. Transports where input and output connect to the same peer emit a
+  validation warning unless `allow_thru_echo: true` is set; virtual ports with `loopback: true` reject self-thru
+  as a validation error because it would cause message loops.
+- When routing through an intermediate loopback virtual bus (`port -> bus -> [port, other]`), messages are not
+  echoed back out of the port they originated on unless that port sets `allow_thru_echo: true`.
 - To run automations once for messages from several ports, thru them all into a virtual port with
   `loopback: true` and put the automations there.
 

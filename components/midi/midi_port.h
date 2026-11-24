@@ -79,6 +79,8 @@ class MidiPort {
   uint16_t get_sysex_max_length() const { return this->sysex_max_length_; }
   void set_note_on_velocity_zero_as_note_off(bool value) { this->velocity_zero_as_note_off_ = value; }
   bool get_note_on_velocity_zero_as_note_off() const { return this->velocity_zero_as_note_off_; }
+  void set_allow_thru_echo(bool value) { this->allow_thru_echo_ = value; }
+  bool get_allow_thru_echo() const { return this->allow_thru_echo_; }
 
   const MidiPortStats &get_stats() const { return this->stats_; }
   const MidiParserStats &get_rx_parser_stats() const { return this->rx_parser_.stats(); }
@@ -97,7 +99,8 @@ class MidiPort {
   void receive_byte_(uint8_t byte) { this->receive_bytes_(&byte, 1); }
   void receive_bytes_(const uint8_t *data, size_t length);
   /// Packet transports with whole messages: dispatch directly, skipping the parser.
-  /// `origin` is the port the message first came from (default: this port); thru never sends back to it.
+  /// `origin` is the port the message first came from (default: this port); indirect thru does not send back to
+  /// it unless the target port enables `allow_thru_echo`.
   void receive_message_(const MidiMessage &msg, const MidiPort *origin = nullptr);
 
   /// While a forwarded message is being sent by this port: the port it was first received on, else nullptr.
@@ -135,6 +138,7 @@ class MidiPort {
   MidiPortStats stats_{};
   uint16_t sysex_max_length_{DEFAULT_SYSEX_MAX_LENGTH};
   bool velocity_zero_as_note_off_{true};
+  bool allow_thru_echo_{false};
   bool in_dispatch_{false};
   bool in_tx_parse_{false};
 };

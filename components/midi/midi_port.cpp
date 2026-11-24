@@ -24,9 +24,10 @@ void MidiPort::dump_midi_port_config_(const char *tag) const {
   ESP_LOGCONFIG(tag,
                 "  SysEx max length: %u\n"
                 "  Note-on velocity 0 as note-off: %s\n"
+                "  Allow thru echo: %s\n"
                 "  Thru targets: %u",
                 static_cast<unsigned>(this->sysex_max_length_), YESNO(this->velocity_zero_as_note_off_),
-                static_cast<unsigned>(this->thru_targets_.size()));
+                YESNO(this->allow_thru_echo_), static_cast<unsigned>(this->thru_targets_.size()));
   ESP_LOGCONFIG(tag,
                 "  Counters: rx %" PRIu32 ", tx %" PRIu32 ", parse errors %" PRIu32 ", SysEx truncated %" PRIu32
                 ", dropped loops %" PRIu32 ", tx dropped %" PRIu32,
@@ -125,6 +126,8 @@ void MidiPort::dispatch_(const MidiMessage &msg, const MidiPort *origin) {
   this->stats_.rx_messages++;
   this->message_callback_.call(msg);
   for (MidiPort *target : this->thru_targets_) {
+    if (target != this && target == origin && !target->get_allow_thru_echo())
+      continue;
     const MidiPort *previous = target->forward_origin_;
     target->forward_origin_ = origin;
     target->send(msg);

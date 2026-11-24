@@ -49,8 +49,9 @@ C++ (`esphome::midi`):
 - Receive with `receive_byte_()` / `receive_bytes_()` (stream, through the parser) or
   `receive_message_(msg)` (whole messages). Main loop only. Other tasks push into a `MidiRxQueue<SLOTS, CHUNK>`
   (include `midi_rx_queue.h`) and `loop()` drains it into `receive_bytes_()`.
-- Dispatch order: `on_message`/trigger callbacks, then thru targets. Thru sends only; self-thru is permitted
-  (for serial soft-thru); re-entrant receive is dropped and counted.
+- Dispatch order: `on_message`/trigger callbacks, then thru targets. Thru sends only; direct self-thru is
+  permitted (for serial soft-thru); indirect forwarding through a loopback port skips the origin port unless the
+  target sets `allow_thru_echo`; re-entrant receive is dropped and counted.
 - `MidiStreamEncoder` provides optional TX running status for stream transports.
 
 Python (`from esphome.components import midi`):

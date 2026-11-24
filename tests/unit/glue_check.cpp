@@ -111,6 +111,55 @@ TEST(port_thru_never_back_to_origin) {
   CHECK_EQ(other.sent.size(), 2);
 }
 
+TEST(port_direct_self_thru) {
+  // Direct self-thru works even when allow_thru_echo is false, and a shared loopback bus does not echo a second copy.
+  TestPort din, bus, other;
+  bus.loopback = true;
+  din.add_thru_target(&din);
+  din.add_thru_target(&bus);
+  bus.add_thru_target(&din);
+  bus.add_thru_target(&other);
+  din.receive({0x90, 60, 100});
+  CHECK_EQ(din.sent.size(), 1);
+  CHECK_EQ(other.sent.size(), 1);
+  CHECK_EQ(din.get_stats().dropped_reentrant, 0);
+}
+
+TEST(port_thru_allow_echo_back_to_origin) {
+  // Opting into allow_thru_echo on a single port lets a loopback hub echo back to that port while still
+  // protecting other ports on the same hub.
+  TestPort din, ble, bus, other;
+  bus.loopback = true;
+  din.set_allow_thru_echo(true);
+  din.add_thru_target(&bus);
+  ble.add_thru_target(&bus);
+  bus.add_thru_target(&din);
+  bus.add_thru_target(&ble);
+  bus.add_thru_target(&other);
+
+  din.receive({0xB0, 7, 99});
+  CHECK_EQ(din.sent.size(), 1);
+  CHECK_EQ(ble.sent.size(), 1);
+  CHECK_EQ(other.sent.size(), 1);
+
+  ble.receive({0x90, 64, 80});
+  CHECK_EQ(din.sent.size(), 2);
+  CHECK_EQ(ble.sent.size(), 1);  // ble has allow_thru_echo == false: still protected
+  CHECK_EQ(other.sent.size(), 2);
+
+  // Even with allow_thru_echo on a loopback cycle, in_dispatch_ prevents infinite recursion.
+  TestPort loop_a, loop_b;
+  loop_a.loopback = true;
+  loop_b.loopback = true;
+  loop_a.set_allow_thru_echo(true);
+  loop_a.add_thru_target(&loop_b);
+  loop_b.add_thru_target(&loop_a);
+  loop_a.receive({0xC0, 3});
+  CHECK_EQ(loop_a.get_stats().rx_messages, 1);
+  CHECK_EQ(loop_b.get_stats().rx_messages, 1);
+  CHECK_EQ(loop_a.get_stats().dropped_reentrant, 1);
+}
+
 TEST(port_reentrant_dispatch_is_dropped) {
   TestPort a;
   a.loopback = true;
