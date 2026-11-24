@@ -67,7 +67,10 @@ Options shared by every MIDI port (virtual ports and all transports):
 
 - A forwarded message is only **sent** out of the target port. It is not received by it, so its triggers do not
   run and its own thru list is not used. Two ports that thru to each other do not loop.
-- A message is never sent back out of the port it first came in on.
+- A port may list itself in `thru` (soft-thru), which is useful for daisy-chaining serial MIDI ports whose input
+  and output connect to different devices. Transports where input and output connect to the same peer emit a
+  validation warning; virtual ports with `loopback: true` reject self-thru as a validation error because it would
+  cause message loops.
 - To run automations once for messages from several ports, thru them all into a virtual port with
   `loopback: true` and put the automations there.
 

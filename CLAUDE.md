@@ -49,13 +49,14 @@ C++ (`esphome::midi`):
 - Receive with `receive_byte_()` / `receive_bytes_()` (stream, through the parser) or
   `receive_message_(msg)` (whole messages). Main loop only. Other tasks push into a `MidiRxQueue<SLOTS, CHUNK>`
   (include `midi_rx_queue.h`) and `loop()` drains it into `receive_bytes_()`.
-- Dispatch order: `on_message`/trigger callbacks, then thru targets. Thru sends only; never back to the origin;
-  re-entrant receive is dropped and counted.
+- Dispatch order: `on_message`/trigger callbacks, then thru targets. Thru sends only; self-thru is permitted
+  (for serial soft-thru); re-entrant receive is dropped and counted.
 - `MidiStreamEncoder` provides optional TX running status for stream transports.
 
 Python (`from esphome.components import midi`):
 - `midi.MidiPort` (declare transport classes with it as a parent so `cv.use_id(MidiPort)` accepts them),
-  `midi.MIDI_PORT_SCHEMA` (extend it), `await midi.register_midi_port(var, config)` (needs `CONF_ID` in config).
+  `midi.MIDI_PORT_SCHEMA` (or `midi.midi_port_schema(warn_on_self_thru=False)` for transports where self-thru is
+  a normal soft-thru pattern), `await midi.register_midi_port(var, config)` (needs `CONF_ID` in config).
 - Transport sets `AUTO_LOAD = ["midi"]`, `MULTI_CONF = True`.
 - `midi` uses `MULTI_CONF_NO_DEFAULT = True` so that auto-loading it without a `midi:` block creates no port.
 - Trigger, action and option names in YAML are public API. Keep them additive (MIDI 2.0 later adds keys such as
@@ -70,9 +71,6 @@ From the workspace root:
   Targets: esp32-idf, esp32-arduino, esp8266, rp2040, bk72xx, rtl87xx, ln882x, nrf52, host, esp32-idf-autoload.
 - CI would need the YAMLs' `external_components` switched to git sources.
 
-As of the first version, the compile tests had **not** been run (the `esphome` wrapper needed a TTY); see
-`../PROGRESS.md`. Run them before trusting the Python side.
-
 ## Conventions
 
 - Codec files include standard headers only; never `esphome/...`, never Arduino.
@@ -80,6 +78,5 @@ As of the first version, the compile tests had **not** been run (the `esphome` w
   `std::vector` in actions, and `on_send` / `on_sysex` growing their vector once for a SysEx longer than
   `sysex_max_length` (possible when a complete F0…F7 payload is sent to a loopback port).
 - Triggers always fire on the main loop.
-- Use only ESPHome APIs present in 2026.10.0 (the `reference/esphome` checkout is newer; check the tag on GitHub
-  before using something recent).
+- Target ESPHome 2026.11.0 (matches `reference/esphome`).
 - Keep `README.md` in sync with the implemented API.
