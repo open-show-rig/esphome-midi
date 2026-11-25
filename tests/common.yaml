@@ -11,15 +11,18 @@ midi:
       - then:
           - lambda: |-
               ESP_LOGD("test", "message status 0x%02X channel %u", msg.status, msg.channel());
+          - midi.send: midi_out
+          - midi.send:
+              id: midi_out
+              channel: 2
+              preserve_origin: true
     on_note_on:
       - channel: 1
         note: [60, 62]
         then:
           - midi.send_note_on:
               id: midi_out
-              channel: !lambda return channel;
               note: !lambda return note + 12;
-              velocity: !lambda return velocity;
       - then:
           - logger.log:
               format: "note on ch %u note %u vel %u"
@@ -27,10 +30,7 @@ midi:
     on_note_off:
       - channel: [1, 2]
         then:
-          - midi.send_note_off:
-              id: midi_out
-              channel: !lambda return channel;
-              note: !lambda return note;
+          - midi.send_note_off: midi_out
     on_control_change:
       - channel: [1, 10]
         control: 7
@@ -38,41 +38,28 @@ midi:
           - midi.send_control_change:
               id: midi_out
               channel: 2
-              control: !lambda return control;
-              value: !lambda return value;
     on_program_change:
       - then:
           - midi.send_program_change:
               id: midi_out
-              channel: !lambda return channel;
-              program: !lambda return program;
+              preserve_origin: false
     on_pitch_bend:
       - channel: 3
         then:
-          - midi.send_pitch_bend:
-              id: midi_out
-              channel: 3
-              value: !lambda return value;
+          - midi.send_pitch_bend: midi_out
     on_channel_pressure:
       - then:
-          - midi.send_channel_pressure:
-              id: midi_out
-              pressure: !lambda return pressure;
+          - midi.send_channel_pressure: midi_out
     on_poly_pressure:
       - note: 60
         then:
-          - midi.send_poly_pressure:
-              id: midi_out
-              channel: !lambda return channel;
-              note: !lambda return note;
-              pressure: !lambda return pressure;
+          - midi.send_poly_pressure: midi_out
     on_sysex:
       - then:
           - lambda: |-
               ESP_LOGD("test", "SysEx of %u bytes", (unsigned) data.size());
           - midi.send_sysex:
               id: midi_out
-              data: !lambda return data;
     on_realtime:
       - type: clock
         then:
@@ -83,7 +70,6 @@ midi:
         then:
           - midi.send_realtime:
               id: midi_out
-              type: !lambda return type;
     on_send:
       - then:
           - lambda: |-
@@ -110,6 +96,15 @@ interval:
       - midi.send_note_on:
           id: midi_bus
           note: 60
+      - midi.send:
+          id: midi_bus
+          type: control_change
+          channel: 2
+          data1: 7
+          data2: 80
+      - midi.send:
+          id: midi_bus
+          type: tune_request
       - midi.send_note_on:
           id: midi_bus
           channel: 16

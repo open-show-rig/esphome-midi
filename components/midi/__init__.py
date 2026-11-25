@@ -15,6 +15,7 @@ from esphome.const import (
     CONF_TYPE,
     CONF_VALUE,
 )
+from esphome.core import EsphomeError, Lambda
 from esphome.types import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +28,8 @@ MULTI_CONF_NO_DEFAULT = True
 
 CONF_ALLOW_THRU_ECHO = "allow_thru_echo"
 CONF_CONTROL = "control"
+CONF_DATA1 = "data1"
+CONF_DATA2 = "data2"
 CONF_NOTE = "note"
 CONF_NOTE_ON_VELOCITY_ZERO_AS_NOTE_OFF = "note_on_velocity_zero_as_note_off"
 CONF_ON_CHANNEL_PRESSURE = "on_channel_pressure"
@@ -38,6 +41,7 @@ CONF_ON_POLY_PRESSURE = "on_poly_pressure"
 CONF_ON_PROGRAM_CHANGE = "on_program_change"
 CONF_ON_REALTIME = "on_realtime"
 CONF_ON_SYSEX = "on_sysex"
+CONF_PRESERVE_ORIGIN = "preserve_origin"
 CONF_PROGRAM = "program"
 CONF_SYSEX_MAX_LENGTH = "sysex_max_length"
 CONF_THRU = "thru"
@@ -72,6 +76,23 @@ REALTIME_TYPES = {
     "reset": (MidiType.SystemReset, 0xFF),
 }
 validate_realtime_type = cv.one_of(*REALTIME_TYPES, lower=True)
+
+# Non-SysEx message types accepted by `midi.send`
+MIDI_MESSAGE_TYPES = {
+    "note_off": MidiType.NoteOff,
+    "note_on": MidiType.NoteOn,
+    "poly_pressure": MidiType.PolyPressure,
+    "control_change": MidiType.ControlChange,
+    "program_change": MidiType.ProgramChange,
+    "channel_pressure": MidiType.ChannelPressure,
+    "pitch_bend": MidiType.PitchBend,
+    "time_code_quarter_frame": MidiType.TimeCodeQuarterFrame,
+    "song_position": MidiType.SongPosition,
+    "song_select": MidiType.SongSelect,
+    "tune_request": MidiType.TuneRequest,
+    **{name: enum_val for name, (enum_val, _) in REALTIME_TYPES.items()},
+}
+validate_midi_type = cv.one_of(*MIDI_MESSAGE_TYPES, lower=True)
 
 
 def _sysex_payload(value: list[int]) -> list[int]:
@@ -331,6 +352,7 @@ async def to_code(config: ConfigType) -> None:
 
 # ---------------------------------------------------------------- Actions
 
+SendMessageAction = midi_ns.class_("SendMessageAction", automation.Action)
 SendNoteOnAction = midi_ns.class_("SendNoteOnAction", automation.Action)
 SendNoteOffAction = midi_ns.class_("SendNoteOffAction", automation.Action)
 SendControlChangeAction = midi_ns.class_("SendControlChangeAction", automation.Action)
@@ -347,63 +369,176 @@ InjectAction = midi_ns.class_("InjectAction", automation.Action)
 IsConnectedCondition = midi_ns.class_("IsConnectedCondition", automation.Condition)
 
 _ID = {cv.GenerateID(): cv.use_id(MidiPort)}
-_CHANNEL = {cv.Optional(CONF_CHANNEL, default=1): cv.templatable(validate_channel)}
+_CHANNEL = {cv.Optional(CONF_CHANNEL): cv.templatable(validate_channel)}
+_PRESERVE_ORIGIN = {cv.Optional(CONF_PRESERVE_ORIGIN): cv.boolean}
 
 
-def _value(key, validator, default=None):
-    if default is None:
-        return {cv.Required(key): cv.templatable(validator)}
-    return {cv.Optional(key, default=default): cv.templatable(validator)}
+def _optional_value(key, validator):
+    return {cv.Optional(key): cv.templatable(validator)}
 
 
-# action name -> (class, schema fields, [(conf key, setter, C++ type)])
+def _has_arg(args, name: str, expected_type) -> bool:
+    return any(
+        arg_name == name and str(arg_type) == str(expected_type)
+        for arg_type, arg_name in args
+    )
+
+
+def _has_msg_arg(args) -> bool:
+    return _has_arg(args, "msg", MidiMessageConstRef)
+
+
+async def _resolve_field(
+    config: ConfigType,
+    key: str,
+    args,
+    cpp_type,
+    *,
+    action_name: str,
+    msg_expr: str | None = None,
+    fallback=None,
+    to_exp=None,
+):
+    """Resolve a send-action field.
+
+    Returns (expression, from_context), where `from_context` is True iff the value was inherited from the
+    enclosing MIDI trigger without an explicit override or static fallback.
+    """
+    if key in config:
+        return await cg.templatable(config[key], args, cpp_type, to_exp=to_exp), False
+    if _has_arg(args, key, cpp_type):
+        return await cg.templatable(Lambda(f"return {key};"), args, cpp_type), True
+    if msg_expr is not None and _has_msg_arg(args):
+        return await cg.templatable(Lambda(f"return {msg_expr};"), args, cpp_type), True
+    if fallback is not None:
+        return await cg.templatable(fallback, args, cpp_type, to_exp=to_exp), False
+    raise EsphomeError(
+        f"'{action_name}' requires '{key}' when not invoked inside a matching MIDI trigger"
+    )
+
+
+def _apply_preserve_origin(var, config: ConfigType, auto_preserve: bool) -> None:
+    preserve = config.get(CONF_PRESERVE_ORIGIN, auto_preserve)
+    if preserve:
+        cg.add(var.set_preserve_origin(True))
+
+
+@automation.register_action(
+    "midi.send",
+    SendMessageAction,
+    automation.maybe_simple_id(
+        cv.Schema(
+            {
+                **_ID,
+                cv.Optional(CONF_TYPE): cv.templatable(validate_midi_type),
+                **_CHANNEL,
+                **_optional_value(CONF_DATA1, validate_data_byte),
+                **_optional_value(CONF_DATA2, validate_data_byte),
+                **_PRESERVE_ORIGIN,
+            }
+        )
+    ),
+    synchronous=True,
+)
+async def send_message_to_code(config, action_id, template_arg, args):
+    parent = await cg.get_variable(config[CONF_ID])
+    var = cg.new_Pvariable(action_id, template_arg, parent)
+    has_msg = _has_msg_arg(args)
+    if has_msg:
+        base_msg = await cg.templatable(Lambda("return msg;"), args, MidiMessage)
+        cg.add(var.set_base_message(base_msg))
+    elif CONF_TYPE not in config:
+        raise EsphomeError(
+            "'midi.send' requires 'type' when not invoked inside on_message or on_send"
+        )
+
+    overridden = False
+    if CONF_TYPE in config:
+        overridden = True
+        type_ = await cg.templatable(
+            config[CONF_TYPE], args, MidiType, to_exp=lambda name: MIDI_MESSAGE_TYPES[name]
+        )
+        cg.add(var.set_type(type_))
+    if CONF_CHANNEL in config:
+        overridden = True
+        channel = await cg.templatable(config[CONF_CHANNEL], args, cg.uint8)
+        cg.add(var.set_channel(channel))
+    elif not has_msg and _has_arg(args, CONF_CHANNEL, cg.uint8):
+        channel = await cg.templatable(Lambda("return channel;"), args, cg.uint8)
+        cg.add(var.set_channel(channel))
+    if CONF_DATA1 in config:
+        overridden = True
+        data1 = await cg.templatable(config[CONF_DATA1], args, cg.uint8)
+        cg.add(var.set_data1(data1))
+    if CONF_DATA2 in config:
+        overridden = True
+        data2 = await cg.templatable(config[CONF_DATA2], args, cg.uint8)
+        cg.add(var.set_data2(data2))
+
+    _apply_preserve_origin(var, config, has_msg and not overridden)
+    return var
+
+
+# action name -> (class, schema fields, [(conf key, setter, C++ type, msg accessor, static fallback)])
 _MESSAGE_ACTIONS = {
     "midi.send_note_on": (
         SendNoteOnAction,
         {
-            **_value(CONF_NOTE, validate_data_byte),
-            **_value(CONF_VELOCITY, validate_data_byte, 127),
+            **_optional_value(CONF_NOTE, validate_data_byte),
+            **_optional_value(CONF_VELOCITY, validate_data_byte),
         },
-        [(CONF_NOTE, "set_note", cg.uint8), (CONF_VELOCITY, "set_velocity", cg.uint8)],
+        [
+            (CONF_NOTE, "set_note", cg.uint8, "msg.note()", None),
+            (CONF_VELOCITY, "set_velocity", cg.uint8, "msg.velocity()", 127),
+        ],
     ),
     "midi.send_note_off": (
         SendNoteOffAction,
         {
-            **_value(CONF_NOTE, validate_data_byte),
-            **_value(CONF_VELOCITY, validate_data_byte, 0),
+            **_optional_value(CONF_NOTE, validate_data_byte),
+            **_optional_value(CONF_VELOCITY, validate_data_byte),
         },
-        [(CONF_NOTE, "set_note", cg.uint8), (CONF_VELOCITY, "set_velocity", cg.uint8)],
+        [
+            (CONF_NOTE, "set_note", cg.uint8, "msg.note()", None),
+            (CONF_VELOCITY, "set_velocity", cg.uint8, "msg.velocity()", 0),
+        ],
     ),
     "midi.send_control_change": (
         SendControlChangeAction,
         {
-            **_value(CONF_CONTROL, validate_data_byte),
-            **_value(CONF_VALUE, validate_data_byte),
+            **_optional_value(CONF_CONTROL, validate_data_byte),
+            **_optional_value(CONF_VALUE, validate_data_byte),
         },
-        [(CONF_CONTROL, "set_control", cg.uint8), (CONF_VALUE, "set_value", cg.uint8)],
+        [
+            (CONF_CONTROL, "set_control", cg.uint8, "msg.control()", None),
+            (CONF_VALUE, "set_value", cg.uint8, "msg.value()", None),
+        ],
     ),
     "midi.send_program_change": (
         SendProgramChangeAction,
-        _value(CONF_PROGRAM, validate_data_byte),
-        [(CONF_PROGRAM, "set_program", cg.uint8)],
+        _optional_value(CONF_PROGRAM, validate_data_byte),
+        [(CONF_PROGRAM, "set_program", cg.uint8, "msg.program()", None)],
     ),
     "midi.send_pitch_bend": (
         SendPitchBendAction,
-        _value(CONF_VALUE, validate_pitch_bend, 0),
-        [(CONF_VALUE, "set_value", cg.int16)],
+        _optional_value(CONF_VALUE, validate_pitch_bend),
+        [(CONF_VALUE, "set_value", cg.int16, "msg.pitch_bend()", 0)],
     ),
     "midi.send_channel_pressure": (
         SendChannelPressureAction,
-        _value(CONF_PRESSURE, validate_data_byte),
-        [(CONF_PRESSURE, "set_pressure", cg.uint8)],
+        _optional_value(CONF_PRESSURE, validate_data_byte),
+        [(CONF_PRESSURE, "set_pressure", cg.uint8, "msg.pressure()", None)],
     ),
     "midi.send_poly_pressure": (
         SendPolyPressureAction,
         {
-            **_value(CONF_NOTE, validate_data_byte),
-            **_value(CONF_PRESSURE, validate_data_byte),
+            **_optional_value(CONF_NOTE, validate_data_byte),
+            **_optional_value(CONF_PRESSURE, validate_data_byte),
         },
-        [(CONF_NOTE, "set_note", cg.uint8), (CONF_PRESSURE, "set_pressure", cg.uint8)],
+        [
+            (CONF_NOTE, "set_note", cg.uint8, "msg.note()", None),
+            (CONF_PRESSURE, "set_pressure", cg.uint8, "msg.pressure()", None),
+        ],
     ),
 }
 
@@ -413,25 +548,65 @@ def _register_message_action(name, action_class, schema, fields):
     async def _to_code(config, action_id, template_arg, args):
         parent = await cg.get_variable(config[CONF_ID])
         var = cg.new_Pvariable(action_id, template_arg, parent)
-        channel = await cg.templatable(config[CONF_CHANNEL], args, cg.uint8)
+        channel, ch_from_ctx = await _resolve_field(
+            config,
+            CONF_CHANNEL,
+            args,
+            cg.uint8,
+            action_name=name,
+            msg_expr="msg.channel()",
+            fallback=1,
+        )
         cg.add(var.set_channel(channel))
-        for key, setter, type_ in fields:
-            value = await cg.templatable(config[key], args, type_)
+        all_from_ctx = ch_from_ctx
+        for key, setter, type_, msg_expr, fallback in fields:
+            value, from_ctx = await _resolve_field(
+                config,
+                key,
+                args,
+                type_,
+                action_name=name,
+                msg_expr=msg_expr,
+                fallback=fallback,
+            )
             cg.add(getattr(var, setter)(value))
+            all_from_ctx = all_from_ctx and from_ctx
+        _apply_preserve_origin(var, config, all_from_ctx)
         return var
 
 
 for _name, (_cls, _schema, _fields) in _MESSAGE_ACTIONS.items():
     _register_message_action(
-        _name, _cls, cv.Schema({**_ID, **_CHANNEL, **_schema}), _fields
+        _name,
+        _cls,
+        automation.maybe_simple_id(
+            cv.Schema({**_ID, **_CHANNEL, **_PRESERVE_ORIGIN, **_schema})
+        ),
+        _fields,
     )
+
+
+def _maybe_simple_value(schema: dict, *, key: str):
+    """Like cv.maybe_simple_value, but treats any dict as the full schema so `key` may be omitted."""
+    full_schema = cv.Schema(schema)
+
+    def validator(value):
+        if isinstance(value, dict):
+            return full_schema(value)
+        return full_schema({key: value})
+
+    return validator
 
 
 @automation.register_action(
     "midi.send_realtime",
     SendRealtimeAction,
-    cv.maybe_simple_value(
-        {**_ID, cv.Required(CONF_TYPE): cv.templatable(validate_realtime_type)},
+    _maybe_simple_value(
+        {
+            **_ID,
+            cv.Optional(CONF_TYPE): cv.templatable(validate_realtime_type),
+            **_PRESERVE_ORIGIN,
+        },
         key=CONF_TYPE,
     ),
     synchronous=True,
@@ -439,14 +614,86 @@ for _name, (_cls, _schema, _fields) in _MESSAGE_ACTIONS.items():
 async def send_realtime_to_code(config, action_id, template_arg, args):
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
-    type_ = await cg.templatable(
-        config[CONF_TYPE], args, MidiType, to_exp=lambda name: REALTIME_TYPES[name][0]
+    type_, from_ctx = await _resolve_field(
+        config,
+        CONF_TYPE,
+        args,
+        MidiType,
+        action_name="midi.send_realtime",
+        msg_expr="msg.type()",
+        to_exp=lambda name: REALTIME_TYPES[name][0],
     )
     cg.add(var.set_type(type_))
+    _apply_preserve_origin(var, config, from_ctx)
     return var
 
 
-async def _bytes_action_to_code(config, action_id, template_arg, args):
+def _register_bytes_send_action(name, action_class, validator, *, allow_msg_sysex=False):
+    @automation.register_action(
+        name,
+        action_class,
+        _maybe_simple_value(
+            {
+                **_ID,
+                cv.Optional(CONF_DATA): cv.templatable(validator),
+                **_PRESERVE_ORIGIN,
+            },
+            key=CONF_DATA,
+        ),
+        synchronous=True,
+    )
+    async def _to_code(config, action_id, template_arg, args):
+        parent = await cg.get_variable(config[CONF_ID])
+        var = cg.new_Pvariable(action_id, template_arg, parent)
+        from_ctx = False
+        if CONF_DATA in config:
+            data = config[CONF_DATA]
+            if cg.is_template(data):
+                fn = await cg.templatable(data, args, cg.std_vector.template(cg.uint8))
+                cg.add(var.set_data_template(fn))
+            else:
+                cg.add(var.set_data_static(data))
+        elif _has_arg(args, CONF_DATA, ByteVectorConstRef):
+            fn = await cg.templatable(
+                Lambda("return data;"), args, cg.std_vector.template(cg.uint8)
+            )
+            cg.add(var.set_data_template(fn))
+            from_ctx = True
+        elif allow_msg_sysex and _has_msg_arg(args):
+            fn = await cg.templatable(
+                Lambda(
+                    "return msg.is_sysex() ? "
+                    "std::vector<uint8_t>(msg.sysex_data, msg.sysex_data + msg.sysex_length) : "
+                    "std::vector<uint8_t>{};"
+                ),
+                args,
+                cg.std_vector.template(cg.uint8),
+            )
+            cg.add(var.set_data_template(fn))
+            from_ctx = True
+        else:
+            raise EsphomeError(
+                f"'{name}' requires 'data' when not invoked inside a matching MIDI trigger"
+            )
+        _apply_preserve_origin(var, config, from_ctx)
+        return var
+
+
+_register_bytes_send_action(
+    "midi.send_sysex", SendSysexAction, validate_sysex_bytes, allow_msg_sysex=True
+)
+_register_bytes_send_action("midi.send_raw", SendRawAction, validate_bytes)
+
+
+@automation.register_action(
+    "midi.inject",
+    InjectAction,
+    cv.maybe_simple_value(
+        {**_ID, cv.Required(CONF_DATA): cv.templatable(validate_bytes)}, key=CONF_DATA
+    ),
+    synchronous=True,
+)
+async def inject_to_code(config, action_id, template_arg, args):
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
     data = config[CONF_DATA]
@@ -456,26 +703,6 @@ async def _bytes_action_to_code(config, action_id, template_arg, args):
     else:
         cg.add(var.set_data_static(data))
     return var
-
-
-def _bytes_schema(validator):
-    return cv.maybe_simple_value(
-        {**_ID, cv.Required(CONF_DATA): cv.templatable(validator)}, key=CONF_DATA
-    )
-
-
-automation.register_action(
-    "midi.send_sysex",
-    SendSysexAction,
-    _bytes_schema(validate_sysex_bytes),
-    synchronous=True,
-)(_bytes_action_to_code)
-automation.register_action(
-    "midi.send_raw", SendRawAction, _bytes_schema(validate_bytes), synchronous=True
-)(_bytes_action_to_code)
-automation.register_action(
-    "midi.inject", InjectAction, _bytes_schema(validate_bytes), synchronous=True
-)(_bytes_action_to_code)
 
 
 # ---------------------------------------------------------------- Conditions

@@ -180,9 +180,61 @@ class RealtimeTrigger : public Trigger<MidiType> {
 template<typename... Ts> class MidiPortAction : public Action<Ts...> {
  public:
   explicit MidiPortAction(MidiPort *port) : port_(port) {}
+  void set_preserve_origin(bool preserve) { this->preserve_origin_ = preserve; }
 
  protected:
+  void send_(const MidiMessage &msg) {
+    if (this->preserve_origin_) {
+      this->port_->forward(msg, MidiPort::current_dispatch_origin());
+    } else {
+      this->port_->send(msg);
+    }
+  }
+
   MidiPort *port_;
+  bool preserve_origin_{false};
+};
+
+/// Generic send action: forwards a trigger's MidiMessage (or builds one from `type`) with optional field overrides.
+template<typename... Ts> class SendMessageAction : public MidiPortAction<Ts...> {
+ public:
+  using MidiPortAction<Ts...>::MidiPortAction;
+  TEMPLATABLE_VALUE(MidiMessage, base_message)
+  TEMPLATABLE_VALUE(MidiType, type)
+  TEMPLATABLE_VALUE(uint8_t, channel)
+  TEMPLATABLE_VALUE(uint8_t, data1)
+  TEMPLATABLE_VALUE(uint8_t, data2)
+
+  void play(const Ts &...x) override {
+    MidiMessage msg = this->base_message_.has_value() ? this->base_message_.value(x...) : MidiMessage{};
+    if (this->type_.has_value()) {
+      const uint8_t type_byte = midi_status_byte(this->type_.value(x...));
+      if (type_byte >= MIDI_STATUS_BIT && type_byte < MIDI_SYSEX_START) {
+        const uint8_t ch = clamp_channel_(
+            this->channel_.has_value() ? this->channel_.value(x...) : (msg.channel() != 0 ? msg.channel() : 1));
+        msg.status = static_cast<uint8_t>(type_byte | (ch - 1));
+      } else {
+        msg.status = type_byte;
+      }
+      if (!msg.is_sysex()) {
+        msg.sysex_data = nullptr;
+        msg.sysex_length = 0;
+        msg.sysex_truncated = false;
+      }
+    } else if (this->channel_.has_value() && msg.is_channel_message()) {
+      const uint8_t ch = clamp_channel_(this->channel_.value(x...));
+      msg.status = static_cast<uint8_t>((msg.status & MIDI_CHANNEL_TYPE_MASK) | (ch - 1));
+    }
+    if (this->data1_.has_value())
+      msg.data1 = clamp_data_(this->data1_.value(x...));
+    if (this->data2_.has_value())
+      msg.data2 = clamp_data_(this->data2_.value(x...));
+    this->send_(msg);
+  }
+
+ protected:
+  static uint8_t clamp_channel_(uint8_t ch) { return ch < 1 ? 1 : (ch > 16 ? 16 : ch); }
+  static uint8_t clamp_data_(uint8_t v) { return v > MIDI_DATA_MASK ? MIDI_DATA_MASK : v; }
 };
 
 template<typename... Ts> class SendNoteOnAction : public MidiPortAction<Ts...> {
@@ -192,8 +244,7 @@ template<typename... Ts> class SendNoteOnAction : public MidiPortAction<Ts...> {
   TEMPLATABLE_VALUE(uint8_t, note)
   TEMPLATABLE_VALUE(uint8_t, velocity)
   void play(const Ts &...x) override {
-    this->port_->send(
-        MidiMessage::note_on(this->channel_.value(x...), this->note_.value(x...), this->velocity_.value(x...)));
+    this->send_(MidiMessage::note_on(this->channel_.value(x...), this->note_.value(x...), this->velocity_.value(x...)));
   }
 };
 
@@ -204,7 +255,7 @@ template<typename... Ts> class SendNoteOffAction : public MidiPortAction<Ts...> 
   TEMPLATABLE_VALUE(uint8_t, note)
   TEMPLATABLE_VALUE(uint8_t, velocity)
   void play(const Ts &...x) override {
-    this->port_->send(
+    this->send_(
         MidiMessage::note_off(this->channel_.value(x...), this->note_.value(x...), this->velocity_.value(x...)));
   }
 };
@@ -216,8 +267,8 @@ template<typename... Ts> class SendControlChangeAction : public MidiPortAction<T
   TEMPLATABLE_VALUE(uint8_t, control)
   TEMPLATABLE_VALUE(uint8_t, value)
   void play(const Ts &...x) override {
-    this->port_->send(MidiMessage::control_change(this->channel_.value(x...), this->control_.value(x...),
-                                                  this->value_.value(x...)));
+    this->send_(MidiMessage::control_change(this->channel_.value(x...), this->control_.value(x...),
+                                            this->value_.value(x...)));
   }
 };
 
@@ -227,7 +278,7 @@ template<typename... Ts> class SendProgramChangeAction : public MidiPortAction<T
   TEMPLATABLE_VALUE(uint8_t, channel)
   TEMPLATABLE_VALUE(uint8_t, program)
   void play(const Ts &...x) override {
-    this->port_->send(MidiMessage::program_change(this->channel_.value(x...), this->program_.value(x...)));
+    this->send_(MidiMessage::program_change(this->channel_.value(x...), this->program_.value(x...)));
   }
 };
 
@@ -237,7 +288,7 @@ template<typename... Ts> class SendPitchBendAction : public MidiPortAction<Ts...
   TEMPLATABLE_VALUE(uint8_t, channel)
   TEMPLATABLE_VALUE(int16_t, value)
   void play(const Ts &...x) override {
-    this->port_->send(MidiMessage::pitch_bend(this->channel_.value(x...), this->value_.value(x...)));
+    this->send_(MidiMessage::pitch_bend(this->channel_.value(x...), this->value_.value(x...)));
   }
 };
 
@@ -247,7 +298,7 @@ template<typename... Ts> class SendChannelPressureAction : public MidiPortAction
   TEMPLATABLE_VALUE(uint8_t, channel)
   TEMPLATABLE_VALUE(uint8_t, pressure)
   void play(const Ts &...x) override {
-    this->port_->send(MidiMessage::channel_pressure(this->channel_.value(x...), this->pressure_.value(x...)));
+    this->send_(MidiMessage::channel_pressure(this->channel_.value(x...), this->pressure_.value(x...)));
   }
 };
 
@@ -258,8 +309,8 @@ template<typename... Ts> class SendPolyPressureAction : public MidiPortAction<Ts
   TEMPLATABLE_VALUE(uint8_t, note)
   TEMPLATABLE_VALUE(uint8_t, pressure)
   void play(const Ts &...x) override {
-    this->port_->send(MidiMessage::poly_pressure(this->channel_.value(x...), this->note_.value(x...),
-                                                 this->pressure_.value(x...)));
+    this->send_(
+        MidiMessage::poly_pressure(this->channel_.value(x...), this->note_.value(x...), this->pressure_.value(x...)));
   }
 };
 
@@ -267,7 +318,7 @@ template<typename... Ts> class SendRealtimeAction : public MidiPortAction<Ts...>
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
   TEMPLATABLE_VALUE(MidiType, type)
-  void play(const Ts &...x) override { this->port_->send(MidiMessage::realtime(this->type_.value(x...))); }
+  void play(const Ts &...x) override { this->send_(MidiMessage::realtime(this->type_.value(x...))); }
 };
 
 /// Base for actions that take a byte payload: constant bytes (set once at setup) or a lambda.
@@ -299,7 +350,13 @@ template<typename... Ts> class SendSysexAction : public MidiBytesAction<Ts...> {
   using MidiBytesAction<Ts...>::MidiBytesAction;
 
  protected:
-  void apply_(const uint8_t *data, size_t length) override { this->port_->send_sysex(data, length); }
+  void apply_(const uint8_t *data, size_t length) override {
+    if (this->preserve_origin_) {
+      this->port_->forward_sysex(data, length, MidiPort::current_dispatch_origin());
+    } else {
+      this->port_->send_sysex(data, length);
+    }
+  }
 };
 
 template<typename... Ts> class SendRawAction : public MidiBytesAction<Ts...> {
@@ -307,7 +364,13 @@ template<typename... Ts> class SendRawAction : public MidiBytesAction<Ts...> {
   using MidiBytesAction<Ts...>::MidiBytesAction;
 
  protected:
-  void apply_(const uint8_t *data, size_t length) override { this->port_->send_bytes(data, length); }
+  void apply_(const uint8_t *data, size_t length) override {
+    if (this->preserve_origin_) {
+      this->port_->forward_bytes(data, length, MidiPort::current_dispatch_origin());
+    } else {
+      this->port_->send_bytes(data, length);
+    }
+  }
 };
 
 template<typename... Ts> class InjectAction : public MidiBytesAction<Ts...> {

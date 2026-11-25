@@ -349,6 +349,112 @@ TEST(glue_actions_instantiate) {
     CHECK((port.sent_sysex[0] == std::vector<uint8_t>{0xF0, 0x01, 0x02, 0xF7}));
 }
 
+TEST(glue_send_message_action) {
+  TestPort src, dst;
+  // Unchanged forward (including SysEx) from on_message.
+  MessageTrigger trig(&src);
+  SendMessageAction<const MidiMessage &> fwd(&dst);
+  fwd.set_base_message([](const MidiMessage &msg) -> MidiMessage { return msg; });
+  esphome::Automation<const MidiMessage &> auto_fwd(&trig);
+  auto_fwd.add_action(&fwd);
+
+  // Channel + data2 override from on_message (second action on the same automation).
+  SendMessageAction<const MidiMessage &> remap(&dst);
+  remap.set_base_message([](const MidiMessage &msg) -> MidiMessage { return msg; });
+  remap.set_channel([](const MidiMessage &) -> uint8_t { return 5; });
+  remap.set_data2([](const MidiMessage &) -> uint8_t { return 200; });  // clamped to 127
+  auto_fwd.add_action(&remap);
+
+  src.receive({0x90, 60, 100, 0xF0, 0x7D, 0x01, 0xF7});
+  CHECK_EQ(dst.sent.size(), 4);
+  if (dst.sent.size() == 4) {
+    // Original NoteOn forwarded unchanged
+    CHECK(dst.sent[0].status == 0x90 && dst.sent[0].data1 == 60 && dst.sent[0].data2 == 100);
+    // Remapped NoteOn: ch 5, note 60, vel clamped to 127
+    CHECK(dst.sent[1].status == 0x94 && dst.sent[1].data1 == 60 && dst.sent[1].data2 == 127);
+    // SysEx forwarded intact (channel override ignored for non-channel messages)
+    CHECK(dst.sent[2].is_sysex());
+    CHECK(dst.sent[3].is_sysex());
+  }
+  CHECK_EQ(dst.sent_sysex.size(), 2);
+
+  // Standalone SendMessageAction (no base_message, built from type/channel/data1/data2).
+  SendMessageAction<> standalone(&dst);
+  standalone.set_type([]() -> MidiType { return MidiType::ControlChange; });
+  standalone.set_channel([]() -> uint8_t { return 3; });
+  standalone.set_data1([]() -> uint8_t { return 7; });
+  standalone.set_data2([]() -> uint8_t { return 99; });
+  standalone.play_complex();
+  CHECK_EQ(dst.sent.size(), 5);
+  if (dst.sent.size() == 5) {
+    CHECK(dst.sent[4].status == 0xB2 && dst.sent[4].data1 == 7 && dst.sent[4].data2 == 99);
+  }
+}
+
+TEST(glue_preserve_origin) {
+  // din -> (on_message -> midi.send with preserve_origin=true) -> out_bus (loopback, thru=[din, other]):
+  // din does NOT receive an echo back unless allow_thru_echo is true.
+  TestPort din, out_bus, other;
+  out_bus.loopback = true;
+  out_bus.add_thru_target(&din);
+  out_bus.add_thru_target(&other);
+
+  MessageTrigger trig(&din);
+  SendMessageAction<const MidiMessage &> fwd(&out_bus);
+  fwd.set_base_message([](const MidiMessage &msg) -> MidiMessage { return msg; });
+  fwd.set_preserve_origin(true);
+  esphome::Automation<const MidiMessage &> a_fwd(&trig);
+  a_fwd.add_action(&fwd);
+
+  din.receive({0x90, 60, 100});
+  CHECK_EQ(other.sent.size(), 1);
+  CHECK_EQ(din.sent.size(), 0);  // origin preserved -> skipped by out_bus thru
+
+  // With preserve_origin=false (e.g. modified message or explicit override), origin is cleared so din receives it.
+  fwd.set_preserve_origin(false);
+  din.receive({0x90, 62, 100});
+  CHECK_EQ(other.sent.size(), 2);
+  CHECK_EQ(din.sent.size(), 1);
+
+  // Two-hop virtual bus chain (din -> thru -> in_bus -> SendMessageAction(preserve_origin=true) -> out_bus):
+  // active_dispatch_origin_ still carries &din across in_bus into out_bus.
+  TestPort din2, in_bus, out_bus2, other2;
+  in_bus.loopback = true;
+  out_bus2.loopback = true;
+  din2.add_thru_target(&in_bus);
+  out_bus2.add_thru_target(&din2);
+  out_bus2.add_thru_target(&other2);
+
+  MessageTrigger trig2(&in_bus);
+  SendMessageAction<const MidiMessage &> fwd2(&out_bus2);
+  fwd2.set_base_message([](const MidiMessage &msg) -> MidiMessage { return msg; });
+  fwd2.set_preserve_origin(true);
+  esphome::Automation<const MidiMessage &> a_fwd2(&trig2);
+  a_fwd2.add_action(&fwd2);
+
+  din2.receive({0xB0, 7, 50});
+  CHECK_EQ(other2.sent.size(), 1);
+  CHECK_EQ(din2.sent.size(), 0);  // origin &din2 survived the hop through in_bus!
+
+  // Opting din2 into allow_thru_echo allows the echo back out din2.
+  din2.set_allow_thru_echo(true);
+  din2.receive({0xB0, 7, 51});
+  CHECK_EQ(other2.sent.size(), 2);
+  CHECK_EQ(din2.sent.size(), 1);
+
+  // Direct send with preserve_origin=true to a non-loopback target still sends (origin is enforced only on thru).
+  TestPort direct;
+  MessageTrigger trig3(&direct);
+  SendMessageAction<const MidiMessage &> direct_send(&direct);
+  direct_send.set_base_message([](const MidiMessage &msg) -> MidiMessage { return msg; });
+  direct_send.set_preserve_origin(true);
+  esphome::Automation<const MidiMessage &> a_direct(&trig3);
+  a_direct.add_action(&direct_send);
+  direct.receive({0xC0, 4});
+  CHECK_EQ(direct.sent.size(), 1);
+  CHECK(MidiPort::current_dispatch_origin() == nullptr);
+}
+
 TEST(glue_rx_queue) {
   MidiRxQueue<3, 4> q;
   const uint8_t data[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
