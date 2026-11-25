@@ -39,7 +39,7 @@ void MidiParser::feed(uint8_t byte) {
 
 void MidiParser::handle_status_(uint8_t byte) {
   if (this->in_sysex_) {
-    if (byte == 0xF7) {
+    if (byte == MIDI_SYSEX_END) {
       this->end_sysex_(true);
       return;
     }
@@ -50,14 +50,14 @@ void MidiParser::handle_status_(uint8_t byte) {
   // Every non-real-time status byte drops a partial message.
   this->data_count_ = 0;
 
-  if (byte == 0xF7 || midi_is_undefined_status(byte)) {
+  if (byte == MIDI_SYSEX_END || midi_is_undefined_status(byte)) {
     // Stray end-of-exclusive or undefined system common: drop. Both count as system common, which
     // cancels running status.
     this->stats_.invalid_status_bytes++;
     this->pending_status_ = 0;
     return;
   }
-  if (byte == 0xF0) {
+  if (byte == MIDI_SYSEX_START) {
     this->pending_status_ = 0;
     this->start_sysex_();
     return;
@@ -101,7 +101,7 @@ void MidiParser::handle_data_(uint8_t byte) {
   msg.data1 = this->data1_;
   msg.data2 = this->data_needed_ == 2 ? byte : 0;
   this->data_count_ = 0;
-  if (this->pending_status_ >= 0xF0) {
+  if (this->pending_status_ >= MIDI_SYSEX_START) {
     // System common messages do not set running status.
     this->pending_status_ = 0;
   }
@@ -113,7 +113,7 @@ void MidiParser::start_sysex_() {
   this->sysex_truncated_ = false;
   this->sysex_length_ = 0;
   if (this->sysex_capacity_ >= 2) {
-    this->sysex_buffer_[this->sysex_length_++] = 0xF0;
+    this->sysex_buffer_[this->sysex_length_++] = MIDI_SYSEX_START;
   } else {
     this->sysex_truncated_ = true;
   }
@@ -130,9 +130,9 @@ void MidiParser::end_sysex_(bool terminated) {
     return;
   }
   // start_sysex_() and handle_data_() always leave room for this byte.
-  this->sysex_buffer_[this->sysex_length_++] = 0xF7;
+  this->sysex_buffer_[this->sysex_length_++] = MIDI_SYSEX_END;
   MidiMessage msg;
-  msg.status = 0xF0;
+  msg.status = MIDI_SYSEX_START;
   msg.sysex_data = this->sysex_buffer_;
   msg.sysex_length = this->sysex_length_;
   msg.sysex_truncated = this->sysex_truncated_;

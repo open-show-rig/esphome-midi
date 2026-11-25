@@ -21,7 +21,7 @@ class MidiChannelFilter {
   void set_channel_mask(uint16_t mask) { this->channel_mask_ = mask; }
   /// Accept this note / control number (call once per value). No calls = all values.
   void add_data1(uint8_t value) {
-    value &= 0x7F;
+    value &= MIDI_DATA_MASK;
     this->data1_mask_[value >> 5] |= 1u << (value & 31);
     this->data1_filtered_ = true;
   }
@@ -31,7 +31,7 @@ class MidiChannelFilter {
     if (this->channel_mask_ != 0 && (this->channel_mask_ & (1u << (msg.channel() - 1))) == 0)
       return false;
     if (this->data1_filtered_) {
-      const uint8_t v = msg.data1 & 0x7F;
+      const uint8_t v = msg.data1 & MIDI_DATA_MASK;
       if ((this->data1_mask_[v >> 5] & (1u << (v & 31))) == 0)
         return false;
     }
@@ -162,7 +162,8 @@ class RealtimeTrigger : public Trigger<MidiType> {
     port->add_on_message_callback([this](const MidiMessage &msg) {
       if (!msg.is_realtime())
         return;
-      if (this->type_mask_ != 0 && (this->type_mask_ & (1u << (msg.status - 0xF8))) == 0)
+      if (this->type_mask_ != 0 &&
+          (this->type_mask_ & (1u << (msg.status - midi_status_byte(MidiType::Clock)))) == 0)
         return;
       this->trigger(msg.type());
     });

@@ -66,8 +66,8 @@ void MidiPort::send_bytes(const uint8_t *data, size_t length) {
 void MidiPort::send_sysex(const uint8_t *data, size_t length) {
   if (data == nullptr || length == 0)
     return;
-  const bool has_start = data[0] == 0xF0;
-  const bool has_end = data[length - 1] == 0xF7;
+  const bool has_start = data[0] == MIDI_SYSEX_START;
+  const bool has_end = data[length - 1] == MIDI_SYSEX_END;
   if (has_start && has_end) {
     // Already complete: send straight from the caller's buffer, whatever its length.
     this->send(MidiMessage::sysex(data, length));
@@ -78,15 +78,13 @@ void MidiPort::send_sysex(const uint8_t *data, size_t length) {
     return;
   }
   // Add the missing framing through the TX parser, which copies into its pre-allocated buffer.
-  static constexpr uint8_t SYSEX_START = 0xF0;
-  static constexpr uint8_t SYSEX_END = 0xF7;
   this->in_tx_parse_ = true;
   this->tx_parser_.reset();
   if (!has_start)
-    this->tx_parser_.feed(SYSEX_START);
+    this->tx_parser_.feed(MIDI_SYSEX_START);
   this->tx_parser_.feed(data, length);
   if (!has_end)
-    this->tx_parser_.feed(SYSEX_END);
+    this->tx_parser_.feed(MIDI_SYSEX_END);
   this->in_tx_parse_ = false;
 }
 

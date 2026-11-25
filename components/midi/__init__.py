@@ -57,9 +57,14 @@ validate_data_byte = cv.int_range(min=0, max=127)
 validate_pitch_bend = cv.int_range(min=-8192, max=8191)
 validate_bytes = cv.ensure_list(cv.hex_uint8_t)
 
+DATA_BYTE_MAX = 0x7F
+SYSEX_START = 0xF0
+SYSEX_END = 0xF7
+REALTIME_BASE = 0xF8
+
 # Real-time types: YAML name -> (MidiType member, status byte)
 REALTIME_TYPES = {
-    "clock": (MidiType.Clock, 0xF8),
+    "clock": (MidiType.Clock, REALTIME_BASE),
     "start": (MidiType.Start, 0xFA),
     "continue": (MidiType.Continue, 0xFB),
     "stop": (MidiType.Stop, 0xFC),
@@ -71,17 +76,17 @@ validate_realtime_type = cv.one_of(*REALTIME_TYPES, lower=True)
 
 def _sysex_payload(value: list[int]) -> list[int]:
     """Constant SysEx bytes, with F0/F7 added when missing; only data bytes in between."""
-    if value and value[0] == 0xF0:
+    if value and value[0] == SYSEX_START:
         value = value[1:]
-    if value and value[-1] == 0xF7:
+    if value and value[-1] == SYSEX_END:
         value = value[:-1]
     for byte in value:
-        if byte > 0x7F:
+        if byte > DATA_BYTE_MAX:
             raise cv.Invalid(
                 f"SysEx data bytes must be 0x00-0x7F (got 0x{byte:02X}); "
                 "only the first F0 and the last F7 may have bit 7 set"
             )
-    return [0xF0, *value, 0xF7]
+    return [SYSEX_START, *value, SYSEX_END]
 
 
 validate_sysex_bytes = cv.All(validate_bytes, _sysex_payload)
@@ -266,7 +271,7 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
         if types := conf.get(CONF_TYPE):
             mask = 0
             for name in types:
-                mask |= 1 << (REALTIME_TYPES[name][1] - 0xF8)
+                mask |= 1 << (REALTIME_TYPES[name][1] - REALTIME_BASE)
             cg.add(trigger.set_type_mask(mask))
         await automation.build_automation(trigger, [(MidiType, "type")], conf)
 

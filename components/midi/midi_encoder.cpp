@@ -22,9 +22,9 @@ size_t MidiEncoder::encode(const MidiMessage &msg, uint8_t *out, size_t capacity
   }
   out[0] = msg.status;
   if (len > 1)
-    out[1] = msg.data1 & 0x7F;
+    out[1] = msg.data1 & MIDI_DATA_MASK;
   if (len > 2)
-    out[2] = msg.data2 & 0x7F;
+    out[2] = msg.data2 & MIDI_DATA_MASK;
   return len;
 }
 
@@ -33,9 +33,9 @@ size_t MidiStreamEncoder::encode(const MidiMessage &msg, uint8_t *out, size_t ca
     const size_t len = midi_data_length(msg.status);
     if (out == nullptr || len > capacity)
       return 0;
-    out[0] = msg.data1 & 0x7F;
+    out[0] = msg.data1 & MIDI_DATA_MASK;
     if (len > 1)
-      out[1] = msg.data2 & 0x7F;
+      out[1] = msg.data2 & MIDI_DATA_MASK;
     return len;
   }
   const size_t len = MidiEncoder::encode(msg, out, capacity);
