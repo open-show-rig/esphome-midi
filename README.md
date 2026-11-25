@@ -128,23 +128,41 @@ and are only valid during the trigger; `msg.sysex_truncated` says it was cut.
 ## Actions
 
 All actions take `id` (any MIDI port: virtual or transport; may be left out when there is only one port) and
-templatable values. `channel` defaults to `1`.
+templatable values.
+
+**Trigger-context defaults:** When a `midi.send` or `midi.send_*` action runs inside a MIDI trigger
+(`on_message`, `on_send`, `on_note_on`, `on_control_change`, `on_sysex`, `on_realtime`, …), any omitted message
+parameter inherits from the triggering message—so you only need to specify the fields you want to override.
+Outside a MIDI trigger, `channel` defaults to `1`, `send_note_on.velocity` to `127`, `send_note_off.velocity` to
+`0`, `send_pitch_bend.value` to `0`, and payload fields (`note`, `control`, `value`, `program`, `pressure`,
+`type`, `data`) are required.
+
+**Origin preservation (`preserve_origin`):** Every `midi.send*` action accepts an optional `preserve_origin`
+boolean. When `true`, the triggering message's origin port is carried into the target port so that if the target
+is a loopback virtual bus, its `thru` list still suppresses echoing back to the origin port (unless that origin
+port sets `allow_thru_echo: true`). Origin suppression is enforced strictly on `thru`, never on direct sends.
+By default, `preserve_origin` is automatically `true` when all fields are inherited unchanged from a MIDI
+trigger, and `false` whenever any message field is explicitly specified or outside a MIDI trigger.
 
 | Action | Options |
 |---|---|
-| `midi.send_note_on` | `channel`, `note`, `velocity` (default `127`) |
-| `midi.send_note_off` | `channel`, `note`, `velocity` (default `0`) |
-| `midi.send_control_change` | `channel`, `control`, `value` |
-| `midi.send_program_change` | `channel`, `program` |
-| `midi.send_pitch_bend` | `channel`, `value` (−8192…8191, default `0`) |
-| `midi.send_channel_pressure` | `channel`, `pressure` |
-| `midi.send_poly_pressure` | `channel`, `note`, `pressure` |
-| `midi.send_sysex` | `data`: list of bytes or a lambda returning `std::vector<uint8_t>`. `F0`/`F7` are added when missing. |
-| `midi.send_realtime` | `type`: `clock`, `start`, `continue`, `stop`, `active_sensing`, `reset` |
-| `midi.send_raw` | `data`: raw MIDI bytes (list or lambda). Parsed first, so any port type can send them. |
+| `midi.send` | `type` (optional inside `on_message`/`on_send`), `channel`, `data1`, `data2`, `preserve_origin`. Inside `on_message`/`on_send`, forwards the whole `MidiMessage` (including SysEx and realtime) with optional overrides; accepts shorthand `- midi.send: port_id`. |
+| `midi.send_note_on` | `channel`, `note`, `velocity` (standalone default `127`), `preserve_origin` |
+| `midi.send_note_off` | `channel`, `note`, `velocity` (standalone default `0`), `preserve_origin` |
+| `midi.send_control_change` | `channel`, `control`, `value`, `preserve_origin` |
+| `midi.send_program_change` | `channel`, `program`, `preserve_origin` |
+| `midi.send_pitch_bend` | `channel`, `value` (−8192…8191, standalone default `0`), `preserve_origin` |
+| `midi.send_channel_pressure` | `channel`, `pressure`, `preserve_origin` |
+| `midi.send_poly_pressure` | `channel`, `note`, `pressure`, `preserve_origin` |
+| `midi.send_sysex` | `data` (byte list or lambda returning `std::vector<uint8_t>`; `F0`/`F7` added when missing; inherited inside `on_sysex`/`on_send`/`on_message`), `preserve_origin` |
+| `midi.send_realtime` | `type` (`clock`, `start`, `continue`, `stop`, `active_sensing`, `reset`; inherited inside `on_realtime`/`on_message`), `preserve_origin` |
+| `midi.send_raw` | `data` (raw MIDI bytes, list or lambda; parsed first so any port type can send them), `preserve_origin` |
 | `midi.inject` | `data`: raw MIDI bytes pushed into the port's **receive** path, as if they had arrived. |
 
-`midi.send_sysex`, `midi.send_raw`, `midi.inject` and `midi.send_realtime` also take their value directly:
+`midi.send` and the typed channel-message actions accept a bare port ID (`- midi.send: midi_out`,
+`- midi.send_note_off: midi_out`) when forwarding unchanged from a matching trigger. `midi.send_sysex`,
+`midi.send_raw`, `midi.inject`, and `midi.send_realtime` also take their value directly when targeting a single
+port:
 
 ```yaml
 - midi.send_note_on:
@@ -169,6 +187,9 @@ templatable values. `channel` defaults to `1`.
   connected; session-based transports (BLE, USB, RTP) report their session state.
 
 ## Examples
+
+See [EXAMPLES.md](EXAMPLES.md) for a full collection of YAML patterns, including filtering thru, channel
+remapping, octave transposition, soft-thru, and bidirectional router setups.
 
 ### Ad-hoc transport over MQTT
 

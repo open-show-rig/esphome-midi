@@ -16,6 +16,7 @@ below. Changing that contract means updating every transport.
 ## Layout
 
 ```
+EXAMPLES.md               user-facing YAML recipe book (filtering thru, remapping, soft-thru, etc.)
 components/midi/
   midi_message.h          codec: MidiType, MidiMessage, length helpers           (standard headers only)
   midi_parser.h/.cpp      codec: byte-stream parser, MidiParserStats              (standard headers only)
