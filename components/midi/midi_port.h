@@ -46,11 +46,20 @@ class MidiPort {
 
   /// Send one message out of this port.
   void send(const MidiMessage &msg);
+  /// Send one message out of this port while carrying `origin` (for loopback thru origin suppression).
+  void forward(const MidiMessage &msg, const MidiPort *origin);
   /// Send raw MIDI bytes. The bytes are parsed into messages first, so this works the same for every transport.
   /// A message may span several calls (e.g. a long SysEx).
   void send_bytes(const uint8_t *data, size_t length);
+  /// Like send_bytes(), carrying `origin` into each resulting message sent.
+  void forward_bytes(const uint8_t *data, size_t length, const MidiPort *origin);
   /// Send a SysEx message. Adds the leading 0xF0 and the trailing 0xF7 if they are missing.
   void send_sysex(const uint8_t *data, size_t length);
+  /// Like send_sysex(), carrying `origin` into the resulting SysEx message sent.
+  void forward_sysex(const uint8_t *data, size_t length, const MidiPort *origin);
+
+  /// Origin port of the message currently being dispatched on the main loop, or nullptr if none.
+  static const MidiPort *current_dispatch_origin() { return active_dispatch_origin_; }
 
   // ---- Receive path ----
 
@@ -135,6 +144,7 @@ class MidiPort {
   CallbackManager<void(const MidiMessage &)> message_callback_;
   std::vector<MidiPort *> thru_targets_;
   const MidiPort *forward_origin_{nullptr};
+  static const MidiPort *active_dispatch_origin_;
   MidiPortStats stats_{};
   uint16_t sysex_max_length_{DEFAULT_SYSEX_MAX_LENGTH};
   bool velocity_zero_as_note_off_{true};

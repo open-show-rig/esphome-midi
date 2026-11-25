@@ -8,6 +8,8 @@ namespace esphome::midi {
 
 static const char *const TAG = "midi.port";
 
+const MidiPort *MidiPort::active_dispatch_origin_{nullptr};
+
 void MidiPort::setup_midi_port_() {
   const size_t len = this->sysex_max_length_;
   if (len >= 2) {
@@ -50,6 +52,13 @@ void MidiPort::send(const MidiMessage &msg) {
   this->send_message_(msg);
 }
 
+void MidiPort::forward(const MidiMessage &msg, const MidiPort *origin) {
+  const MidiPort *previous = this->forward_origin_;
+  this->forward_origin_ = origin;
+  this->send(msg);
+  this->forward_origin_ = previous;
+}
+
 void MidiPort::send_bytes(const uint8_t *data, size_t length) {
   if (data == nullptr || length == 0)
     return;
@@ -61,6 +70,13 @@ void MidiPort::send_bytes(const uint8_t *data, size_t length) {
   this->in_tx_parse_ = true;
   this->tx_parser_.feed(data, length);
   this->in_tx_parse_ = false;
+}
+
+void MidiPort::forward_bytes(const uint8_t *data, size_t length, const MidiPort *origin) {
+  const MidiPort *previous = this->forward_origin_;
+  this->forward_origin_ = origin;
+  this->send_bytes(data, length);
+  this->forward_origin_ = previous;
 }
 
 void MidiPort::send_sysex(const uint8_t *data, size_t length) {
@@ -86,6 +102,13 @@ void MidiPort::send_sysex(const uint8_t *data, size_t length) {
   if (!has_end)
     this->tx_parser_.feed(MIDI_SYSEX_END);
   this->in_tx_parse_ = false;
+}
+
+void MidiPort::forward_sysex(const uint8_t *data, size_t length, const MidiPort *origin) {
+  const MidiPort *previous = this->forward_origin_;
+  this->forward_origin_ = origin;
+  this->send_sysex(data, length);
+  this->forward_origin_ = previous;
 }
 
 void MidiPort::TxListener::on_midi_message(const MidiMessage &msg) {
@@ -121,16 +144,16 @@ void MidiPort::dispatch_(const MidiMessage &msg, const MidiPort *origin) {
     return;
   }
   this->in_dispatch_ = true;
+  const MidiPort *previous_origin = active_dispatch_origin_;
+  active_dispatch_origin_ = origin;
   this->stats_.rx_messages++;
   this->message_callback_.call(msg);
   for (MidiPort *target : this->thru_targets_) {
     if (target != this && target == origin && !target->get_allow_thru_echo())
       continue;
-    const MidiPort *previous = target->forward_origin_;
-    target->forward_origin_ = origin;
-    target->send(msg);
-    target->forward_origin_ = previous;
+    target->forward(msg, origin);
   }
+  active_dispatch_origin_ = previous_origin;
   this->in_dispatch_ = false;
 }
 
