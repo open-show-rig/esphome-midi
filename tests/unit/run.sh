@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and run the codec unit tests with the host compiler.
-# Usage (from anywhere): bash esphome_midi/tests/unit/run.sh
+# Usage (from anywhere): bash esphome-midi/tests/unit/run.sh
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

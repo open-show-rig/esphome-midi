@@ -4,8 +4,8 @@ An [ESPHome](https://esphome.io) external component for MIDI 1.0. It is the base
 
 | Component | Repository | Transport |
 |---|---|---|
-| `midi` | `esphome_midi` (this repo) | none: virtual ports, shared codec and YAML API |
-| `midi_uart` | `esphome_midi_uart` | DIN / TRS MIDI over an ESPHome `uart` |
+| `midi` | `esphome-midi` (this repo) | none: virtual ports, shared codec and YAML API |
+| `midi_uart` | [`esphome-midi-uart`](https://github.com/open-show-rig/esphome-midi-uart) | DIN / TRS MIDI over an ESPHome `uart` |
 
 `midi` on its own gives you **virtual MIDI ports**: internal buses for merging several transports into one place
 for automations, ad-hoc transports written in YAML (send over MQTT, ESP-NOW, Home Assistant events, …), and
@@ -28,7 +28,7 @@ actions.
 
 ```yaml
 external_components:
-  - source: github://OWNER/esphome_midi   # placeholder until published
+  - source: github://open-show-rig/esphome-midi
     components: [midi]
 ```
 
@@ -259,8 +259,7 @@ lambda: `id(port).get_stats()` (`rx_messages`, `tx_messages`, `dropped_reentrant
 
 ## License
 
-This project is licensed under the same dual-license
-arrangement as ESPHome:
+This project is licensed under the same dual-license arrangement as ESPHome:
 
 - C++ runtime code: GPL-3.0-only
 - Python and other files: MIT

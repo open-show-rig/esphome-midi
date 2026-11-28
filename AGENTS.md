@@ -1,4 +1,4 @@
-# esphome_midi — agent guide
+# esphome-midi — agent guide
 
 This repo holds the ESPHome external component `midi`: the base of the MIDI component suite. The workspace
 guide one level up (`../AGENTS.md`) is the authority on design; this file covers what is specific to this repo.
@@ -10,7 +10,7 @@ guide one level up (`../AGENTS.md`) is the authority on design; this file covers
 - The virtual port (`midi:` YAML block, `VirtualMidiPort`).
 - The YAML API shared by every port: `MIDI_PORT_SCHEMA`, `register_midi_port()`, triggers, actions, condition.
 
-Transport repos (`esphome_midi_uart`, later `_usb`, `_ble`, `_rtp`) depend on this repo and on the contract
+Transport repos (`esphome-midi-uart`, later `-usb`, `-ble`, `-rtp`) depend on this repo and on the contract
 below. Changing that contract means updating every transport.
 
 ## Layout
@@ -73,9 +73,9 @@ Python (`from esphome.components import midi`):
 ## Tests
 
 From the workspace root:
-- Host tests: `bash esphome_midi/tests/unit/run.sh` (codec always; glue tests when `reference/esphome` or
+- Host tests: `bash esphome-midi/tests/unit/run.sh` (codec always; glue tests when `reference/esphome` or
   `$ESPHOME_SRC` has an ESPHome checkout). Uses ASan + UBSan.
-- Compile tests: `esphome compile esphome_midi/tests/<target>.yaml` (`esphome config …` for validation only).
+- Compile tests: `esphome compile esphome-midi/tests/<target>.yaml` (`esphome config …` for validation only).
   Targets: esp32-idf, esp32-arduino, esp8266, rp2040, bk72xx, rtl87xx, ln882x, nrf52, host, esp32-idf-autoload.
 - CI would need the YAMLs' `external_components` switched to git sources.
 

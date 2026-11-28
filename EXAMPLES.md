@@ -1,7 +1,7 @@
 # ESPHome MIDI — YAML Examples
 
 A collection of configuration patterns for the [`midi`](README.md) base component and transports such as
-[`midi_uart`](../esphome_midi_uart/README.md).
+[`midi_uart`](https://github.com/open-show-rig/esphome-midi-uart/blob/main/README.md).
 
 All examples assume you have listed the required `external_components` sources in your config.
 
