@@ -1,5 +1,6 @@
 """MIDI 1.0 base component: codec, MidiPort, virtual ports and the YAML API shared by every MIDI port."""
 
+from collections.abc import Callable
 import logging
 
 from esphome import automation
@@ -8,6 +9,7 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_CHANNEL,
     CONF_DATA,
+    CONF_DIRECTION,
     CONF_ID,
     CONF_ON_MESSAGE,
     CONF_PRESSURE,
@@ -15,7 +17,8 @@ from esphome.const import (
     CONF_TYPE,
     CONF_VALUE,
 )
-from esphome.core import EsphomeError, Lambda
+from esphome.core import CORE, EsphomeError, Lambda
+import esphome.final_validate as fv
 from esphome.types import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +63,49 @@ validate_channel = cv.int_range(min=1, max=16)
 validate_data_byte = cv.int_range(min=0, max=127)
 validate_pitch_bend = cv.int_range(min=-8192, max=8191)
 validate_bytes = cv.ensure_list(cv.hex_uint8_t)
+
+DIRECTION_INPUT = "input"
+DIRECTION_OUTPUT = "output"
+DIRECTION_BOTH = "both"
+DIRECTION_FLAGS: dict[str, tuple[bool, bool]] = {
+    DIRECTION_INPUT: (True, False),
+    DIRECTION_OUTPUT: (False, True),
+    DIRECTION_BOTH: (True, True),
+}
+validate_direction = cv.one_of(
+    DIRECTION_INPUT, DIRECTION_OUTPUT, DIRECTION_BOTH, lower=True
+)
+
+_DIRECTION_RESOLVERS: dict[
+    str, Callable[[ConfigType, ConfigType], tuple[bool, bool]]
+] = {}
+
+
+def register_direction_resolver(
+    domain: str, resolver: Callable[[ConfigType, ConfigType], tuple[bool, bool]]
+) -> None:
+    """Register a default (rx, tx) resolver for a transport whose direction can be auto-detected."""
+    _DIRECTION_RESOLVERS[domain] = resolver
+
+
+def resolve_port_direction(port_id, full_config=None) -> tuple[bool, bool]:
+    """Return effective (rx, tx) for `port_id` from `full_config` (or the active ESPHome config)."""
+    fconf = full_config
+    if fconf is None:
+        fconf = fv.full_config.get(None) or CORE.config
+    if fconf is None:
+        return True, True
+    try:
+        path = fconf.get_path_for_id(port_id)
+        port_conf = fconf.get_config_for_path(path[:-1])
+    except (AttributeError, KeyError, IndexError):
+        return True, True
+    if CONF_DIRECTION in port_conf:
+        return DIRECTION_FLAGS[port_conf[CONF_DIRECTION]]
+    domain = path[0] if path else None
+    if domain in _DIRECTION_RESOLVERS:
+        return _DIRECTION_RESOLVERS[domain](port_conf, fconf)
+    return True, True
 
 DATA_BYTE_MAX = 0x7F
 SYSEX_START = 0xF0
@@ -223,6 +269,7 @@ def midi_port_schema(*, warn_on_self_thru: bool = True) -> cv.Schema:
     """
     schema = cv.Schema(
         {
+            cv.Optional(CONF_DIRECTION): validate_direction,
             cv.Optional(CONF_THRU): cv.ensure_list(cv.use_id(MidiPort)),
             cv.Optional(CONF_ALLOW_THRU_ECHO, default=False): cv.boolean,
             cv.Optional(CONF_SYSEX_MAX_LENGTH, default=128): cv.int_range(
@@ -258,6 +305,12 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
     schema that extends MIDI_PORT_SCHEMA (or midi_port_schema(...)).
     """
     # Options first: trigger constructors read sysex_max_length.
+    cg.add(var.set_port_id(config[CONF_ID].id))
+    rx_enabled, tx_enabled = resolve_port_direction(config[CONF_ID], CORE.config)
+    if not rx_enabled:
+        cg.add(var.set_rx_enabled(False))
+    if not tx_enabled:
+        cg.add(var.set_tx_enabled(False))
     cg.add(var.set_sysex_max_length(config[CONF_SYSEX_MAX_LENGTH]))
     cg.add(
         var.set_note_on_velocity_zero_as_note_off(
@@ -417,6 +470,14 @@ async def _resolve_field(
     )
 
 
+def _check_send_target_tx(action_name: str, target_id) -> None:
+    _, tx = resolve_port_direction(target_id, CORE.config)
+    if not tx:
+        raise EsphomeError(
+            f"Action '{action_name}' targets MIDI port '{target_id}', which has no TX (input-only)"
+        )
+
+
 def _apply_preserve_origin(var, config: ConfigType, auto_preserve: bool) -> None:
     preserve = config.get(CONF_PRESERVE_ORIGIN, auto_preserve)
     if preserve:
@@ -441,6 +502,7 @@ def _apply_preserve_origin(var, config: ConfigType, auto_preserve: bool) -> None
     synchronous=True,
 )
 async def send_message_to_code(config, action_id, template_arg, args):
+    _check_send_target_tx("midi.send", config[CONF_ID])
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
     has_msg = _has_msg_arg(args)
@@ -546,6 +608,7 @@ _MESSAGE_ACTIONS = {
 def _register_message_action(name, action_class, schema, fields):
     @automation.register_action(name, action_class, schema, synchronous=True)
     async def _to_code(config, action_id, template_arg, args):
+        _check_send_target_tx(name, config[CONF_ID])
         parent = await cg.get_variable(config[CONF_ID])
         var = cg.new_Pvariable(action_id, template_arg, parent)
         channel, ch_from_ctx = await _resolve_field(
@@ -612,6 +675,7 @@ def _maybe_simple_value(schema: dict, *, key: str):
     synchronous=True,
 )
 async def send_realtime_to_code(config, action_id, template_arg, args):
+    _check_send_target_tx("midi.send_realtime", config[CONF_ID])
     parent = await cg.get_variable(config[CONF_ID])
     var = cg.new_Pvariable(action_id, template_arg, parent)
     type_, from_ctx = await _resolve_field(
@@ -643,6 +707,7 @@ def _register_bytes_send_action(name, action_class, validator, *, allow_msg_syse
         synchronous=True,
     )
     async def _to_code(config, action_id, template_arg, args):
+        _check_send_target_tx(name, config[CONF_ID])
         parent = await cg.get_variable(config[CONF_ID])
         var = cg.new_Pvariable(action_id, template_arg, parent)
         from_ctx = False
@@ -703,6 +768,117 @@ async def inject_to_code(config, action_id, template_arg, args):
     else:
         cg.add(var.set_data_static(data))
     return var
+
+
+# ---------------------------------------------------------------- Final validation
+
+_RECEIVE_TRIGGER_KEYS = (
+    CONF_ON_MESSAGE,
+    *_CHANNEL_TRIGGERS.keys(),
+    CONF_ON_SYSEX,
+    CONF_ON_REALTIME,
+)
+
+_SEND_ACTION_NAMES = frozenset(
+    {
+        "midi.send",
+        *_MESSAGE_ACTIONS.keys(),
+        "midi.send_realtime",
+        "midi.send_sysex",
+        "midi.send_raw",
+    }
+)
+
+_KEY_ACTIONS_VALIDATED = "midi_actions_direction_validated"
+
+
+def _validate_actions_in_tree(node, fconf, path=None) -> None:
+    if path is None:
+        path = []
+    if isinstance(node, list):
+        for i, item in enumerate(node):
+            _validate_actions_in_tree(item, fconf, [*path, i])
+        return
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        if key in _SEND_ACTION_NAMES and isinstance(value, dict) and CONF_ID in value:
+            target_id = value[CONF_ID]
+            _, tx = resolve_port_direction(target_id, fconf)
+            if not tx:
+                raise cv.Invalid(
+                    f"Action '{key}' targets MIDI port '{target_id}', which has no TX (input-only)",
+                    path=[cv.ROOT_CONFIG_PATH, *path, key],
+                )
+        elif key == "midi.inject" and isinstance(value, dict) and CONF_ID in value:
+            target_id = value[CONF_ID]
+            rx, _ = resolve_port_direction(target_id, fconf)
+            if not rx:
+                _LOGGER.warning(
+                    "Action 'midi.inject' targets MIDI port '%s', which has no RX (output-only); "
+                    "injected bytes will be dropped",
+                    target_id,
+                )
+        _validate_actions_in_tree(value, fconf, [*path, key])
+
+
+def final_validate_midi_port(config: ConfigType) -> ConfigType:
+    """Final-validate direction rules for any MIDI port (thru sources/targets, triggers, and send actions)."""
+    fconf = fv.full_config.get()
+    port_id = config[CONF_ID]
+    rx, _ = resolve_port_direction(port_id, fconf)
+
+    if not rx:
+        if config.get(CONF_THRU):
+            raise cv.Invalid(
+                f"MIDI port '{port_id}' cannot use 'thru' because it has no RX (output-only)",
+                path=[CONF_THRU],
+            )
+        for key in _RECEIVE_TRIGGER_KEYS:
+            if config.get(key):
+                _LOGGER.warning(
+                    "MIDI port '%s' configures '%s' trigger(s), which will never fire because "
+                    "this port has no RX (output-only)",
+                    port_id,
+                    key,
+                )
+
+    for target_id in config.get(CONF_THRU, []):
+        _, target_tx = resolve_port_direction(target_id, fconf)
+        if not target_tx:
+            raise cv.Invalid(
+                f"MIDI port '{port_id}' cannot list '{target_id}' in 'thru' because "
+                f"'{target_id}' has no TX (input-only)",
+                path=[CONF_THRU],
+            )
+
+    if not fconf.data.get(_KEY_ACTIONS_VALIDATED):
+        fconf.data[_KEY_ACTIONS_VALIDATED] = True
+        _validate_actions_in_tree(fconf, fconf)
+
+    return config
+
+
+def _final_validate_virtual_port(config: ConfigType) -> ConfigType:
+    final_validate_midi_port(config)
+    fconf = fv.full_config.get()
+    port_id = config[CONF_ID]
+    rx, tx = resolve_port_direction(port_id, fconf)
+    if config.get(CONF_LOOPBACK, False) and (not rx or not tx):
+        raise cv.Invalid(
+            f"Virtual MIDI port '{port_id}' with 'loopback: true' requires 'direction: both'",
+            path=[CONF_LOOPBACK],
+        )
+    if not tx and config.get(CONF_ON_SEND):
+        _LOGGER.warning(
+            "MIDI port '%s' configures 'on_send' trigger(s), which will never fire because "
+            "this port has no TX (input-only)",
+            port_id,
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate_virtual_port
 
 
 # ---------------------------------------------------------------- Conditions

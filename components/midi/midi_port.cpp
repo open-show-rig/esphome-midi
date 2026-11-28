@@ -12,9 +12,15 @@ const MidiPort *MidiPort::active_dispatch_origin_{nullptr};
 
 void MidiPort::setup_midi_port_() {
   const size_t len = this->sysex_max_length_;
-  if (len >= 2) {
+  if (len >= 2 && this->rx_enabled_) {
     this->rx_sysex_buffer_ = std::make_unique<uint8_t[]>(len);
+  } else {
+    this->rx_sysex_buffer_.reset();
+  }
+  if (len >= 2 && this->tx_enabled_) {
     this->tx_sysex_buffer_ = std::make_unique<uint8_t[]>(len);
+  } else {
+    this->tx_sysex_buffer_.reset();
   }
   this->rx_parser_.set_listener(&this->rx_listener_);
   this->rx_parser_.set_sysex_buffer(this->rx_sysex_buffer_.get(), this->rx_sysex_buffer_ ? len : 0);
@@ -23,11 +29,18 @@ void MidiPort::setup_midi_port_() {
 }
 
 void MidiPort::dump_midi_port_config_(const char *tag) const {
+  const char *direction = this->rx_enabled_ ? (this->tx_enabled_ ? "both" : "input")
+                                            : (this->tx_enabled_ ? "output" : "none");
+  if (this->port_id_ != nullptr) {
+    ESP_LOGCONFIG(tag, "  ID: %s", this->port_id_);
+  }
   ESP_LOGCONFIG(tag,
+                "  Direction: %s (RX: %s, TX: %s)\n"
                 "  SysEx max length: %u\n"
                 "  Note-on velocity 0 as note-off: %s\n"
                 "  Allow thru echo: %s\n"
                 "  Thru targets: %u",
+                direction, YESNO(this->rx_enabled_), YESNO(this->tx_enabled_),
                 static_cast<unsigned>(this->sysex_max_length_), YESNO(this->velocity_zero_as_note_off_),
                 YESNO(this->allow_thru_echo_), static_cast<unsigned>(this->thru_targets_.size()));
   ESP_LOGCONFIG(tag,
@@ -44,7 +57,8 @@ void MidiPort::add_thru_target(MidiPort *target) {
 }
 
 void MidiPort::send(const MidiMessage &msg) {
-  if (!msg.is_valid() || (msg.is_sysex() && !MidiMessage::sysex(msg.sysex_data, msg.sysex_length).is_valid())) {
+  if (!this->tx_enabled_ || !msg.is_valid() ||
+      (msg.is_sysex() && !MidiMessage::sysex(msg.sysex_data, msg.sysex_length).is_valid())) {
     this->stats_.tx_dropped++;
     return;
   }
@@ -62,6 +76,10 @@ void MidiPort::forward(const MidiMessage &msg, const MidiPort *origin) {
 void MidiPort::send_bytes(const uint8_t *data, size_t length) {
   if (data == nullptr || length == 0)
     return;
+  if (!this->tx_enabled_) {
+    this->stats_.tx_dropped++;
+    return;
+  }
   if (this->in_tx_parse_) {
     // A send from inside a send (e.g. an on_send automation): the TX parser is busy.
     this->stats_.dropped_reentrant++;
@@ -82,6 +100,10 @@ void MidiPort::forward_bytes(const uint8_t *data, size_t length, const MidiPort 
 void MidiPort::send_sysex(const uint8_t *data, size_t length) {
   if (data == nullptr || length == 0)
     return;
+  if (!this->tx_enabled_) {
+    this->stats_.tx_dropped++;
+    return;
+  }
   const bool has_start = data[0] == MIDI_SYSEX_START;
   const bool has_end = data[length - 1] == MIDI_SYSEX_END;
   if (has_start && has_end) {
@@ -122,7 +144,7 @@ void MidiPort::TxListener::on_midi_message(const MidiMessage &msg) {
 }
 
 void MidiPort::receive_bytes_(const uint8_t *data, size_t length) {
-  if (data == nullptr || length == 0)
+  if (!this->rx_enabled_ || data == nullptr || length == 0)
     return;
   if (this->in_dispatch_) {
     // Bytes injected from inside this port's own dispatch: the parser (and its SysEx buffer) is busy.
@@ -133,7 +155,7 @@ void MidiPort::receive_bytes_(const uint8_t *data, size_t length) {
 }
 
 void MidiPort::receive_message_(const MidiMessage &msg, const MidiPort *origin) {
-  if (!msg.is_valid())
+  if (!this->rx_enabled_ || !msg.is_valid())
     return;
   this->dispatch_(msg, origin != nullptr ? origin : this);
 }

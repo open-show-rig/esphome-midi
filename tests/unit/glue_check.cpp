@@ -473,3 +473,40 @@ TEST(glue_rx_queue) {
   q.drain([&](const uint8_t *d, size_t len) { got.insert(got.end(), d, d + len); });
   CHECK_EQ(got.size(), 12);
 }
+
+TEST(glue_port_direction_and_id) {
+  TestPort rx_only;
+  rx_only.set_port_id("rx_only");
+  rx_only.set_tx_enabled(false);
+  rx_only.resetup();
+  CHECK(std::strcmp(rx_only.get_port_id(), "rx_only") == 0);
+  CHECK(rx_only.get_rx_enabled());
+  CHECK(!rx_only.get_tx_enabled());
+
+  rx_only.send(MidiMessage::note_on(1, 60, 100));
+  const uint8_t raw[] = {0x90, 0x3C, 0x64};
+  rx_only.send_bytes(raw, sizeof(raw));
+  const uint8_t sx[] = {0x7D, 0x01};
+  rx_only.send_sysex(sx, sizeof(sx));
+  CHECK_EQ(rx_only.sent.size(), 0);
+  CHECK_EQ(rx_only.get_stats().tx_messages, 0);
+  CHECK_EQ(rx_only.get_stats().tx_dropped, 3);
+
+  TestPort tx_only;
+  tx_only.set_port_id("tx_only");
+  tx_only.set_rx_enabled(false);
+  tx_only.resetup();
+  CHECK(!tx_only.get_rx_enabled());
+  CHECK(tx_only.get_tx_enabled());
+
+  int rx_count = 0;
+  tx_only.add_on_message_callback([&](const MidiMessage &) { rx_count++; });
+  tx_only.receive({0x90, 0x3C, 0x64});
+  tx_only.inject(MidiMessage::note_on(1, 60, 100));
+  CHECK_EQ(rx_count, 0);
+  CHECK_EQ(tx_only.get_stats().rx_messages, 0);
+
+  tx_only.send(MidiMessage::note_on(1, 60, 100));
+  CHECK_EQ(tx_only.sent.size(), 1);
+  CHECK_EQ(tx_only.get_stats().tx_messages, 1);
+}

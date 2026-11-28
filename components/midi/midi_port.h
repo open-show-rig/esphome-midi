@@ -83,6 +83,13 @@ class MidiPort {
 
   // ---- Configuration ----
 
+  /// Port YAML ID string (string literal set from codegen) for dump_config().
+  void set_port_id(const char *id) { this->port_id_ = id; }
+  const char *get_port_id() const { return this->port_id_; }
+  void set_rx_enabled(bool enabled) { this->rx_enabled_ = enabled; }
+  bool get_rx_enabled() const { return this->rx_enabled_; }
+  void set_tx_enabled(bool enabled) { this->tx_enabled_ = enabled; }
+  bool get_tx_enabled() const { return this->tx_enabled_; }
   /// Largest SysEx message kept, including F0 and F7. Set before setup.
   void set_sysex_max_length(uint16_t length) { this->sysex_max_length_ = length; }
   uint16_t get_sysex_max_length() const { return this->sysex_max_length_; }
@@ -145,8 +152,11 @@ class MidiPort {
   std::vector<MidiPort *> thru_targets_;
   const MidiPort *forward_origin_{nullptr};
   static const MidiPort *active_dispatch_origin_;
+  const char *port_id_{nullptr};
   MidiPortStats stats_{};
   uint16_t sysex_max_length_{DEFAULT_SYSEX_MAX_LENGTH};
+  bool rx_enabled_{true};
+  bool tx_enabled_{true};
   bool velocity_zero_as_note_off_{true};
   bool allow_thru_echo_{false};
   bool in_dispatch_{false};

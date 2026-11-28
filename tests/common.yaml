@@ -3,6 +3,7 @@
 
 midi:
   - id: midi_bus
+    direction: both
     loopback: true
     sysex_max_length: 256
     note_on_velocity_zero_as_note_off: true
@@ -77,6 +78,7 @@ midi:
                        static_cast<unsigned>(msg.type()));
 
   - id: midi_out
+    direction: output
     sysex_max_length: 64
     note_on_velocity_zero_as_note_off: false
     allow_thru_echo: true
@@ -84,6 +86,15 @@ midi:
       - then:
           - lambda: |-
               ESP_LOGD("test", "out sent %u bytes", (unsigned) data.size());
+
+  - id: midi_in
+    direction: input
+    thru: [midi_out]
+    on_program_change:
+      - then:
+          - logger.log:
+              format: "in program %u"
+              args: [program]
 
 globals:
   - id: clock_ticks
@@ -157,7 +168,7 @@ interval:
           id: midi_bus
           data: [0xB0, 0x07, 0x64]
       - midi.inject:
-          id: midi_out
+          id: midi_in
           data: !lambda "return {0xC0, 0x01};"
       - if:
           condition:

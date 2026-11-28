@@ -7,11 +7,9 @@ namespace esphome::midi {
 static const char *const TAG = "midi.virtual";
 
 void VirtualMidiPort::dump_config() {
-  ESP_LOGCONFIG(TAG,
-                "Virtual MIDI port:\n"
-                "  Loopback: %s",
-                YESNO(this->loopback_));
+  ESP_LOGCONFIG(TAG, "Virtual MIDI port:");
   this->dump_midi_port_config_(TAG);
+  ESP_LOGCONFIG(TAG, "  Loopback: %s", YESNO(this->loopback_));
 }
 
 void VirtualMidiPort::send_message_(const MidiMessage &msg) {

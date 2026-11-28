@@ -21,6 +21,8 @@ CONFIG_SCHEMA = (
     .extend(cv.COMPONENT_SCHEMA)
 )
 
+FINAL_VALIDATE_SCHEMA = midi.final_validate_midi_port
+
 
 async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
