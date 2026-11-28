@@ -45,8 +45,10 @@ C++ (`esphome::midi`):
   `MidiPort` is **not** a `Component`.
 - Override `void send_message_(const MidiMessage &msg)` (the message is always valid; SysEx views only live for the
   call). Optionally override `bool is_connected() const`.
-- Call `this->setup_midi_port_()` from `setup()` (allocates the RX/TX SysEx buffers) and
-  `this->dump_midi_port_config_(TAG)` from `dump_config()`.
+- Call `this->setup_midi_port_()` from `setup()` (allocates the enabled RX/TX SysEx buffers) and
+  `this->dump_midi_port_config_(TAG)` from `dump_config()` (logs `ID`, `Direction`, options, and counters).
+- Direction flags (`rx_enabled_`, `tx_enabled_`) and `port_id_` live on `MidiPort` and are populated by
+  `midi.register_midi_port()`. Transports can inspect `this->rx_enabled_` / `this->tx_enabled_` directly.
 - Receive with `receive_byte_()` / `receive_bytes_()` (stream, through the parser) or
   `receive_message_(msg)` (whole messages). Main loop only. Other tasks push into a `MidiRxQueue<SLOTS, CHUNK>`
   (include `midi_rx_queue.h`) and `loop()` drains it into `receive_bytes_()`.
@@ -58,7 +60,11 @@ C++ (`esphome::midi`):
 Python (`from esphome.components import midi`):
 - `midi.MidiPort` (declare transport classes with it as a parent so `cv.use_id(MidiPort)` accepts them),
   `midi.MIDI_PORT_SCHEMA` (or `midi.midi_port_schema(warn_on_self_thru=False)` for transports where self-thru is
-  a normal soft-thru pattern), `await midi.register_midi_port(var, config)` (needs `CONF_ID` in config).
+  a normal soft-thru pattern), `midi.final_validate_midi_port` (call from the transport's `FINAL_VALIDATE_SCHEMA`
+  to enforce direction rules on `thru`, triggers, and `midi.send*` actions), and
+  `await midi.register_midi_port(var, config)` (needs `CONF_ID` in config).
+- Transports whose direction can be auto-detected from hardware config (such as `midi_uart`) register a callback
+  via `midi.register_direction_resolver(DOMAIN, resolver)` returning `(rx_enabled, tx_enabled)`.
 - Transport sets `AUTO_LOAD = ["midi"]`, `MULTI_CONF = True`.
 - `midi` uses `MULTI_CONF_NO_DEFAULT = True` so that auto-loading it without a `midi:` block creates no port.
 - Trigger, action and option names in YAML are public API. Keep them additive (MIDI 2.0 later adds keys such as

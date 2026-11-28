@@ -56,6 +56,12 @@ Each entry in the `midi:` list is a virtual port.
 
 Options shared by every MIDI port (virtual ports and all transports):
 
+- **direction** (*Optional*, string): Override the port's direction: `input` (receive only), `output` (send only),
+  or `both` (receive and send). When omitted, transports default to `both` or auto-detect from their underlying
+  hardware (e.g. a UART with only `rx_pin` or only `tx_pin`). Validated at config time: `thru` sources require
+  receive, `thru` targets and `midi.send*` actions require send, receive triggers (and `midi.inject`) log a
+  warning when receive is disabled, virtual `loopback: true` requires `both`, and virtual `on_send` warns when
+  send is disabled. Disabling a side also skips allocating its SysEx buffer.
 - **thru** (*Optional*, list of port IDs): Ports that every message received on this port is sent out of. Ports of
   any type can be listed.
 - **allow_thru_echo** (*Optional*, boolean): Allow messages that originated on this port to be forwarded back out
@@ -235,9 +241,10 @@ midi_uart:
 
 ## Counters and debugging
 
-Each port logs its settings and counters in its config dump. From a lambda: `id(port).get_stats()` (`rx_messages`,
-`tx_messages`, `dropped_reentrant`, `tx_dropped`) and `id(port).get_rx_parser_stats()` (`errors()`,
-`stray_data_bytes`, `invalid_status_bytes`, `sysex_truncated`, `sysex_unterminated`).
+Each port logs its YAML `ID`, effective `Direction` (RX/TX), settings, and counters in its config dump. From a
+lambda: `id(port).get_stats()` (`rx_messages`, `tx_messages`, `dropped_reentrant`, `tx_dropped`) and
+`id(port).get_rx_parser_stats()` (`errors()`, `stray_data_bytes`, `invalid_status_bytes`, `sysex_truncated`,
+`sysex_unterminated`).
 
 ## Limitations
 
@@ -246,8 +253,9 @@ Each port logs its settings and counters in its config dump. From a lambda: `id(
   itself from its own trigger) is dropped and counted in `dropped_reentrant`, to prevent endless loops.
 - `midi.send_sysex` with data that lacks `F0`/`F7` and is longer than `sysex_max_length` is dropped (a warning is
   logged). Data that already starts with `F0` and ends with `F7` is sent whatever its length.
-- Each port allocates two `sysex_max_length` buffers at boot (receive and send), plus one for each `on_sysex` and
-  `on_send` trigger. Keep `sysex_max_length` modest on ESP8266.
+- Each port allocates up to two `sysex_max_length` buffers at boot (one for receive and one for send, skipping
+  whichever side is disabled by `direction`), plus one for each `on_sysex` and `on_send` trigger. Keep
+  `sysex_max_length` modest on ESP8266.
 
 ## License
 
