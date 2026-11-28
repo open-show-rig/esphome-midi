@@ -1,7 +1,7 @@
 # esphome_midi — agent guide
 
 This repo holds the ESPHome external component `midi`: the base of the MIDI component suite. The workspace
-guide one level up (`../CLAUDE.md`) is the authority on design; this file covers what is specific to this repo.
+guide one level up (`../AGENTS.md`) is the authority on design; this file covers what is specific to this repo.
 
 ## Purpose
 
