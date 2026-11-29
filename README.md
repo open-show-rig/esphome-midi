@@ -24,6 +24,15 @@ actions.
 - Meant for every platform ESPHome supports: ESP32 (ESP-IDF or Arduino), ESP8266, RP2040, BK72xx, RTL87xx,
   LN882x, nRF52 and host.
 
+## Requirements / Compatibility
+
+- **ESPHome:** Developed and tested against ESPHome 2026.11.0 (and expected to work on newer releases).
+  Older versions are untested, but reports of success (or failure) with them are welcome!
+- **Hardware-tested:** ESP32-S3 with ESP-IDF — LilyGO T-Embed
+- **Compile-tested (no hardware):** ESP32 (ESP-IDF and Arduino), ESP8266 (Arduino), RP2040 (Arduino),
+  BK72xx / RTL87xx / LN882x (LibreTiny), nRF52 (Zephyr), and host.
+- **Home Assistant:** Not required. Works fully standalone or alongside Home Assistant.
+
 ## Installation
 
 ```yaml
