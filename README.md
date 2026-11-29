@@ -266,6 +266,11 @@ lambda: `id(port).get_stats()` (`rx_messages`, `tx_messages`, `dropped_reentrant
   whichever side is disabled by `direction`), plus one for each `on_sysex` and `on_send` trigger. Keep
   `sysex_max_length` modest on ESP8266.
 
+## Support
+
+Part of [open-show-rig](https://github.com/open-show-rig). If this is useful to you, please consider
+[sponsoring the maintainer](https://github.com/sponsors/bibach).
+
 ## Acknowledgments
 
 - The [ESPHome](https://esphome.io) project and its contributors.
