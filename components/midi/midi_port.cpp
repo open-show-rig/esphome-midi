@@ -118,10 +118,15 @@ void MidiPort::forward_bytes(const uint8_t *data, size_t length, const MidiPort 
 }
 
 void MidiPort::send_sysex(const uint8_t *data, size_t length) {
-  if (data == nullptr || length == 0)
+  if (data == nullptr)
     return;
   if (!this->tx_enabled_) {
     this->stats_.tx_dropped++;
+    return;
+  }
+  if (length == 0) {
+    static constexpr uint8_t EMPTY_SYSEX[2] = {MIDI_SYSEX_START, MIDI_SYSEX_END};
+    this->send(MidiMessage::sysex(EMPTY_SYSEX, sizeof(EMPTY_SYSEX)));
     return;
   }
   const bool has_start = data[0] == MIDI_SYSEX_START;

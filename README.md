@@ -111,9 +111,9 @@ message of its type.
 | `on_pitch_bend` | `uint8_t channel`, `int16_t value` (−8192…8191, 0 is center) | `channel` |
 | `on_channel_pressure` | `uint8_t channel`, `uint8_t pressure` | `channel` |
 | `on_poly_pressure` | `uint8_t channel`, `uint8_t note`, `uint8_t pressure` | `channel`, `note` |
-| `on_sysex` | `std::span<const uint8_t> data` (includes `F0` and `F7`) | — |
+| `on_sysex` | `std::span<const uint8_t> data` (payload without `F0`/`F7`) | — |
 | `on_realtime` | `midi::MidiType type` | `type`: `clock`, `start`, `continue`, `stop`, `active_sensing`, `reset` |
-| `on_send` (virtual port only) | `std::span<const uint8_t> data` (encoded bytes), `const midi::MidiMessage &msg` | — |
+| `on_send` (virtual port only) | `std::span<const uint8_t> data` (encoded wire bytes, including `F0`/`F7`), `const midi::MidiMessage &msg` | — |
 
 `on_message`, `on_sysex`, and `on_send` pass zero-copy views (`msg.sysex_data`, `data`) that are valid only while
 the trigger runs, so ESPHome rejects deferring actions (`delay:`, `wait_until:`) inside them at config validation

@@ -44,7 +44,8 @@ C++ (`esphome::midi`):
 - Transport class: `class X : public Component, public midi::MidiPort` (plus e.g. `uart::UARTDevice`).
   `MidiPort` is **not** a `Component`.
 - Override `void send_message_(const MidiMessage &msg)` (the message is always valid; SysEx views only live for the
-  call). Optionally override `bool is_connected() const`.
+  call). Report connection state transitions via `this->set_connected_(bool)` (which backs `is_connected()` and
+  edge-triggers `on_connect` / `on_disconnect`).
 - Call `this->setup_midi_port_()` from `setup()` (allocates the enabled RX/TX SysEx buffers) and
   `this->dump_midi_port_config_(TAG)` from `dump_config()` (logs `ID`, `Direction`, options, and counters).
 - Direction flags (`rx_enabled_`, `tx_enabled_`) and `port_id_` live on `MidiPort` and are populated by
@@ -82,9 +83,9 @@ From the workspace root:
 ## Conventions
 
 - Codec files include standard headers only; never `esphome/...`, never Arduino.
-- No allocation in the receive or send paths after setup. The only exceptions: lambdas returning
-  `std::vector` in actions, and `on_send` / `on_sysex` growing their vector once for a SysEx longer than
-  `sysex_max_length` (possible when a complete F0…F7 payload is sent to a loopback port).
+- No allocation in the receive or send paths after setup. The only exception is explicit user lambdas returning
+  `std::vector` in byte-payload actions (`on_sysex` and `on_send` pass zero-copy `std::span<const uint8_t>` views
+  in synchronous automations).
 - Triggers always fire on the main loop.
 - Target ESPHome 2026.11.0 (matches `reference/esphome`).
 - Keep `README.md` in sync with the implemented API.

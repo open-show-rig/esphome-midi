@@ -235,11 +235,20 @@ TEST(port_sysex_trigger_span) {
   fwd.set_data_span_template([](ByteSpan data) -> ByteSpan { return data; });
   automation.add_action(&action);
   automation.add_action(&fwd);
+
+  // Payload delivered without F0/F7; forwarding via send_sysex re-adds F0/F7.
   port.receive({0xF0, 0x7D, 0x01, 0xF7});
-  CHECK((got == std::vector<uint8_t>{0xF0, 0x7D, 0x01, 0xF7}));
+  CHECK((got == std::vector<uint8_t>{0x7D, 0x01}));
   CHECK_EQ(dst.sent_sysex.size(), 1);
   if (dst.sent_sysex.size() == 1)
     CHECK((dst.sent_sysex[0] == std::vector<uint8_t>{0xF0, 0x7D, 0x01, 0xF7}));
+
+  // Empty SysEx (F0 F7): trigger gets an empty span, and forwarding sends F0 F7.
+  port.receive({0xF0, 0xF7});
+  CHECK(got.empty());
+  CHECK_EQ(dst.sent_sysex.size(), 2);
+  if (dst.sent_sysex.size() == 2)
+    CHECK((dst.sent_sysex[1] == std::vector<uint8_t>{0xF0, 0xF7}));
 }
 
 TEST(port_send_bytes) {

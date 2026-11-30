@@ -151,15 +151,15 @@ class PolyPressureTrigger : public Trigger<uint8_t, uint8_t, uint8_t>, public Mi
   }
 };
 
-/// on_sysex: (data), zero-copy view of the complete message including F0 and F7.
+/// on_sysex: (data), zero-copy view of the SysEx payload without the leading 0xF0 and trailing 0xF7.
 /// Valid only for the duration of the synchronous automation.
 class SysexTrigger : public Trigger<ByteSpan> {
  public:
   explicit SysexTrigger(MidiPort *port) {
     port->add_on_message_callback([this](const MidiMessage &msg) {
-      if (!msg.is_sysex())
+      if (!msg.is_sysex() || msg.sysex_length < 2)
         return;
-      this->trigger(ByteSpan(msg.sysex_data, msg.sysex_length));
+      this->trigger(ByteSpan(msg.sysex_data + 1, msg.sysex_length - 2));
     });
   }
 };
