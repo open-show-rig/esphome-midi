@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,9 @@
 #include "midi_parser.h"
 
 namespace esphome::midi {
+
+/// Non-owning view of MIDI bytes, valid only for the duration of a synchronous trigger callback.
+using ByteSpan = std::span<const uint8_t>;
 
 static constexpr uint16_t DEFAULT_SYSEX_MAX_LENGTH = 128;
 
@@ -73,13 +77,24 @@ class MidiPort {
   template<typename F> void add_on_message_callback(F &&callback) {
     this->message_callback_.add(std::forward<F>(callback));
   }
+  /// Register a callback invoked when the port transitions from disconnected to connected.
+  template<typename F> void add_on_connect_callback(F &&callback) {
+    this->connect_callback_.add(std::forward<F>(callback));
+  }
+  /// Register a callback invoked when the port transitions from connected to disconnected.
+  template<typename F> void add_on_disconnect_callback(F &&callback) {
+    this->disconnect_callback_.add(std::forward<F>(callback));
+  }
 
   /// Forward every message received on this port out of `target`. Forwarded messages are only sent: they are
   /// never received by `target`, so A <-> B thru does not loop.
   void add_thru_target(MidiPort *target);
 
-  /// Transports with sessions (BLE, USB, RTP) override this.
-  virtual bool is_connected() const { return true; }
+  /// True while the port is connected / ready. Transports update this via set_connected_().
+  virtual bool is_connected() const { return this->connected_; }
+
+  /// Warn and drop an out-of-range TX action parameter (increments stats_.tx_dropped).
+  void drop_out_of_range_tx(const char *action, const char *field, int32_t value);
 
   // ---- Configuration ----
 
@@ -123,6 +138,9 @@ class MidiPort {
   /// A loopback port passes it on to receive_message_() so the message is not forwarded back to its origin.
   const MidiPort *get_forward_origin_() const { return this->forward_origin_; }
 
+  /// Update connection state and fire on_connect / on_disconnect callbacks on transitions.
+  void set_connected_(bool connected);
+
   void dispatch_(const MidiMessage &msg, const MidiPort *origin);
 
   class RxListener : public MidiParserListener {
@@ -149,12 +167,15 @@ class MidiPort {
   std::unique_ptr<uint8_t[]> rx_sysex_buffer_;
   std::unique_ptr<uint8_t[]> tx_sysex_buffer_;
   CallbackManager<void(const MidiMessage &)> message_callback_;
+  CallbackManager<void()> connect_callback_;
+  CallbackManager<void()> disconnect_callback_;
   std::vector<MidiPort *> thru_targets_;
   const MidiPort *forward_origin_{nullptr};
   static const MidiPort *active_dispatch_origin_;
   const char *port_id_{nullptr};
   MidiPortStats stats_{};
   uint16_t sysex_max_length_{DEFAULT_SYSEX_MAX_LENGTH};
+  bool connected_{false};
   bool rx_enabled_{true};
   bool tx_enabled_{true};
   bool velocity_zero_as_note_off_{true};

@@ -8,6 +8,10 @@ midi:
     sysex_max_length: 256
     note_on_velocity_zero_as_note_off: true
     thru: [midi_out]
+    on_connect:
+      - logger.log: "midi_bus connected"
+    on_disconnect:
+      - logger.log: "midi_bus disconnected"
     on_message:
       - then:
           - lambda: |-

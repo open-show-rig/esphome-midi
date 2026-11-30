@@ -9,11 +9,11 @@ namespace esphome::midi {
 void glue_compile_only_check() {
   static VirtualMidiPort port;
   port.set_loopback(true);
+  static ConnectTrigger on_conn(&port);
+  static DisconnectTrigger on_disc(&port);
   static SendTrigger trigger(&port);
-  static SendSysexAction<const std::vector<uint8_t> &, const MidiMessage &> action(&port);
-  action.set_data_template([](const std::vector<uint8_t> &data, const MidiMessage &) -> std::vector<uint8_t> {
-    return data;
-  });
+  static SendSysexAction<ByteSpan, const MidiMessage &> action(&port);
+  action.set_data_span_template([](ByteSpan data, const MidiMessage &) -> ByteSpan { return data; });
   port.send(MidiMessage::note_on(1, 60, 100));
 }
 

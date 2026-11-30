@@ -11,6 +11,8 @@ from esphome.const import (
     CONF_DATA,
     CONF_DIRECTION,
     CONF_ID,
+    CONF_ON_CONNECT,
+    CONF_ON_DISCONNECT,
     CONF_ON_MESSAGE,
     CONF_PRESSURE,
     CONF_TRIGGER_ID,
@@ -55,7 +57,7 @@ MidiPort = midi_ns.class_("MidiPort")
 MidiMessage = midi_ns.struct("MidiMessage")
 MidiMessageConstRef = MidiMessage.operator("ref").operator("const")
 MidiType = midi_ns.enum("MidiType", is_class=True)
-ByteVectorConstRef = cg.std_vector.template(cg.uint8).operator("ref").operator("const")
+ByteSpan = cg.std_span.template(cg.uint8.operator("const"))
 
 # ---------------------------------------------------------------- Validators
 
@@ -160,6 +162,8 @@ validate_sysex_bytes = cv.All(validate_bytes, _sysex_payload)
 
 # ---------------------------------------------------------------- Triggers
 
+ConnectTrigger = midi_ns.class_("ConnectTrigger", automation.Trigger.template())
+DisconnectTrigger = midi_ns.class_("DisconnectTrigger", automation.Trigger.template())
 MessageTrigger = midi_ns.class_(
     "MessageTrigger", automation.Trigger.template(MidiMessageConstRef)
 )
@@ -185,7 +189,7 @@ PolyPressureTrigger = midi_ns.class_(
     "PolyPressureTrigger", automation.Trigger.template(cg.uint8, cg.uint8, cg.uint8)
 )
 SysexTrigger = midi_ns.class_(
-    "SysexTrigger", automation.Trigger.template(ByteVectorConstRef)
+    "SysexTrigger", automation.Trigger.template(ByteSpan)
 )
 RealtimeTrigger = midi_ns.class_(
     "RealtimeTrigger", automation.Trigger.template(MidiType)
@@ -243,6 +247,17 @@ def _trigger_schema(trigger_class, extra=None):
     )
 
 
+def _sync_trigger_schema(trigger_class, context: str, data_desc: str, extra=None):
+    return automation.validate_synchronous_automation(
+        context,
+        data_desc,
+        extra_schema={
+            cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(trigger_class),
+            **(extra or {}),
+        },
+    )
+
+
 def _has_self_thru(config: ConfigType) -> bool:
     midi_id = config.get(CONF_ID)
     if midi_id is None or midi_id.id is None:
@@ -278,12 +293,18 @@ def midi_port_schema(*, warn_on_self_thru: bool = True) -> cv.Schema:
             cv.Optional(
                 CONF_NOTE_ON_VELOCITY_ZERO_AS_NOTE_OFF, default=True
             ): cv.boolean,
-            cv.Optional(CONF_ON_MESSAGE): _trigger_schema(MessageTrigger),
+            cv.Optional(CONF_ON_CONNECT): _trigger_schema(ConnectTrigger),
+            cv.Optional(CONF_ON_DISCONNECT): _trigger_schema(DisconnectTrigger),
+            cv.Optional(CONF_ON_MESSAGE): _sync_trigger_schema(
+                MessageTrigger, "midi on_message", "msg"
+            ),
             **{
                 cv.Optional(key): _trigger_schema(cls, {**_CHANNEL_FILTER, **extra})
                 for key, (cls, _, extra, _) in _CHANNEL_TRIGGERS.items()
             },
-            cv.Optional(CONF_ON_SYSEX): _trigger_schema(SysexTrigger),
+            cv.Optional(CONF_ON_SYSEX): _sync_trigger_schema(
+                SysexTrigger, "midi on_sysex", "data"
+            ),
             cv.Optional(CONF_ON_REALTIME): _trigger_schema(
                 RealtimeTrigger,
                 {cv.Optional(CONF_TYPE): cv.ensure_list(validate_realtime_type)},
@@ -319,6 +340,14 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
     )
     cg.add(var.set_allow_thru_echo(config[CONF_ALLOW_THRU_ECHO]))
 
+    for conf in config.get(CONF_ON_CONNECT, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
+        await automation.build_automation(trigger, [], conf)
+
+    for conf in config.get(CONF_ON_DISCONNECT, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
+        await automation.build_automation(trigger, [], conf)
+
     for conf in config.get(CONF_ON_MESSAGE, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
         await automation.build_automation(trigger, [(MidiMessageConstRef, "msg")], conf)
@@ -338,7 +367,7 @@ async def register_midi_port(var: cg.MockObj, config: ConfigType) -> None:
 
     for conf in config.get(CONF_ON_SYSEX, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
-        await automation.build_automation(trigger, [(ByteVectorConstRef, "data")], conf)
+        await automation.build_automation(trigger, [(ByteSpan, "data")], conf)
 
     for conf in config.get(CONF_ON_REALTIME, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
@@ -362,7 +391,7 @@ CONF_ON_SEND = "on_send"
 VirtualMidiPort = midi_ns.class_("VirtualMidiPort", cg.Component, MidiPort)
 SendTrigger = midi_ns.class_(
     "SendTrigger",
-    automation.Trigger.template(ByteVectorConstRef, MidiMessageConstRef),
+    automation.Trigger.template(ByteSpan, MidiMessageConstRef),
 )
 
 
@@ -382,7 +411,9 @@ CONFIG_SCHEMA = (
         {
             cv.GenerateID(): cv.declare_id(VirtualMidiPort),
             cv.Optional(CONF_LOOPBACK, default=False): cv.boolean,
-            cv.Optional(CONF_ON_SEND): _trigger_schema(SendTrigger),
+            cv.Optional(CONF_ON_SEND): _sync_trigger_schema(
+                SendTrigger, "midi on_send", "data/msg"
+            ),
         }
     )
     .extend(midi_port_schema(warn_on_self_thru=False))
@@ -399,7 +430,7 @@ async def to_code(config: ConfigType) -> None:
     for conf in config.get(CONF_ON_SEND, []):
         trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
         await automation.build_automation(
-            trigger, [(ByteVectorConstRef, "data"), (MidiMessageConstRef, "msg")], conf
+            trigger, [(ByteSpan, "data"), (MidiMessageConstRef, "msg")], conf
         )
 
 
@@ -430,11 +461,20 @@ def _optional_value(key, validator):
     return {cv.Optional(key): cv.templatable(validator)}
 
 
+_INTEGER_ARG_TYPES = frozenset({str(cg.uint8), str(cg.int16), str(cg.int32)})
+
+
 def _has_arg(args, name: str, expected_type) -> bool:
-    return any(
-        arg_name == name and str(arg_type) == str(expected_type)
-        for arg_type, arg_name in args
-    )
+    expected = str(expected_type)
+    for arg_type, arg_name in args:
+        if arg_name != name:
+            continue
+        actual = str(arg_type)
+        if actual == expected or (
+            expected == str(cg.int32) and actual in _INTEGER_ARG_TYPES
+        ):
+            return True
+    return False
 
 
 def _has_msg_arg(args) -> bool:
@@ -523,18 +563,18 @@ async def send_message_to_code(config, action_id, template_arg, args):
         cg.add(var.set_type(type_))
     if CONF_CHANNEL in config:
         overridden = True
-        channel = await cg.templatable(config[CONF_CHANNEL], args, cg.uint8)
+        channel = await cg.templatable(config[CONF_CHANNEL], args, cg.int32)
         cg.add(var.set_channel(channel))
-    elif not has_msg and _has_arg(args, CONF_CHANNEL, cg.uint8):
-        channel = await cg.templatable(Lambda("return channel;"), args, cg.uint8)
+    elif not has_msg and _has_arg(args, CONF_CHANNEL, cg.int32):
+        channel = await cg.templatable(Lambda("return channel;"), args, cg.int32)
         cg.add(var.set_channel(channel))
     if CONF_DATA1 in config:
         overridden = True
-        data1 = await cg.templatable(config[CONF_DATA1], args, cg.uint8)
+        data1 = await cg.templatable(config[CONF_DATA1], args, cg.int32)
         cg.add(var.set_data1(data1))
     if CONF_DATA2 in config:
         overridden = True
-        data2 = await cg.templatable(config[CONF_DATA2], args, cg.uint8)
+        data2 = await cg.templatable(config[CONF_DATA2], args, cg.int32)
         cg.add(var.set_data2(data2))
 
     _apply_preserve_origin(var, config, has_msg and not overridden)
@@ -542,6 +582,8 @@ async def send_message_to_code(config, action_id, template_arg, args):
 
 
 # action name -> (class, schema fields, [(conf key, setter, C++ type, msg accessor, static fallback)])
+# Numeric MIDI parameters use int32 so dynamic lambdas returning negative or oversized values are
+# caught and dropped with a warning rather than narrowed/wrapped before range checks.
 _MESSAGE_ACTIONS = {
     "midi.send_note_on": (
         SendNoteOnAction,
@@ -550,8 +592,8 @@ _MESSAGE_ACTIONS = {
             **_optional_value(CONF_VELOCITY, validate_data_byte),
         },
         [
-            (CONF_NOTE, "set_note", cg.uint8, "msg.note()", None),
-            (CONF_VELOCITY, "set_velocity", cg.uint8, "msg.velocity()", 127),
+            (CONF_NOTE, "set_note", cg.int32, "msg.note()", None),
+            (CONF_VELOCITY, "set_velocity", cg.int32, "msg.velocity()", 127),
         ],
     ),
     "midi.send_note_off": (
@@ -561,8 +603,8 @@ _MESSAGE_ACTIONS = {
             **_optional_value(CONF_VELOCITY, validate_data_byte),
         },
         [
-            (CONF_NOTE, "set_note", cg.uint8, "msg.note()", None),
-            (CONF_VELOCITY, "set_velocity", cg.uint8, "msg.velocity()", 0),
+            (CONF_NOTE, "set_note", cg.int32, "msg.note()", None),
+            (CONF_VELOCITY, "set_velocity", cg.int32, "msg.velocity()", 0),
         ],
     ),
     "midi.send_control_change": (
@@ -572,24 +614,24 @@ _MESSAGE_ACTIONS = {
             **_optional_value(CONF_VALUE, validate_data_byte),
         },
         [
-            (CONF_CONTROL, "set_control", cg.uint8, "msg.control()", None),
-            (CONF_VALUE, "set_value", cg.uint8, "msg.value()", None),
+            (CONF_CONTROL, "set_control", cg.int32, "msg.control()", None),
+            (CONF_VALUE, "set_value", cg.int32, "msg.value()", None),
         ],
     ),
     "midi.send_program_change": (
         SendProgramChangeAction,
         _optional_value(CONF_PROGRAM, validate_data_byte),
-        [(CONF_PROGRAM, "set_program", cg.uint8, "msg.program()", None)],
+        [(CONF_PROGRAM, "set_program", cg.int32, "msg.program()", None)],
     ),
     "midi.send_pitch_bend": (
         SendPitchBendAction,
         _optional_value(CONF_VALUE, validate_pitch_bend),
-        [(CONF_VALUE, "set_value", cg.int16, "msg.pitch_bend()", 0)],
+        [(CONF_VALUE, "set_value", cg.int32, "msg.pitch_bend()", 0)],
     ),
     "midi.send_channel_pressure": (
         SendChannelPressureAction,
         _optional_value(CONF_PRESSURE, validate_data_byte),
-        [(CONF_PRESSURE, "set_pressure", cg.uint8, "msg.pressure()", None)],
+        [(CONF_PRESSURE, "set_pressure", cg.int32, "msg.pressure()", None)],
     ),
     "midi.send_poly_pressure": (
         SendPolyPressureAction,
@@ -598,8 +640,8 @@ _MESSAGE_ACTIONS = {
             **_optional_value(CONF_PRESSURE, validate_data_byte),
         },
         [
-            (CONF_NOTE, "set_note", cg.uint8, "msg.note()", None),
-            (CONF_PRESSURE, "set_pressure", cg.uint8, "msg.pressure()", None),
+            (CONF_NOTE, "set_note", cg.int32, "msg.note()", None),
+            (CONF_PRESSURE, "set_pressure", cg.int32, "msg.pressure()", None),
         ],
     ),
 }
@@ -615,7 +657,7 @@ def _register_message_action(name, action_class, schema, fields):
             config,
             CONF_CHANNEL,
             args,
-            cg.uint8,
+            cg.int32,
             action_name=name,
             msg_expr="msg.channel()",
             fallback=1,
@@ -718,23 +760,21 @@ def _register_bytes_send_action(name, action_class, validator, *, allow_msg_syse
                 cg.add(var.set_data_template(fn))
             else:
                 cg.add(var.set_data_static(data))
-        elif _has_arg(args, CONF_DATA, ByteVectorConstRef):
-            fn = await cg.templatable(
-                Lambda("return data;"), args, cg.std_vector.template(cg.uint8)
-            )
-            cg.add(var.set_data_template(fn))
+        elif _has_arg(args, CONF_DATA, ByteSpan):
+            fn = await cg.templatable(Lambda("return data;"), args, ByteSpan)
+            cg.add(var.set_data_span_template(fn))
             from_ctx = True
         elif allow_msg_sysex and _has_msg_arg(args):
             fn = await cg.templatable(
                 Lambda(
                     "return msg.is_sysex() ? "
-                    "std::vector<uint8_t>(msg.sysex_data, msg.sysex_data + msg.sysex_length) : "
-                    "std::vector<uint8_t>{};"
+                    "esphome::midi::ByteSpan(msg.sysex_data, msg.sysex_length) : "
+                    "esphome::midi::ByteSpan{};"
                 ),
                 args,
-                cg.std_vector.template(cg.uint8),
+                ByteSpan,
             )
-            cg.add(var.set_data_template(fn))
+            cg.add(var.set_data_span_template(fn))
             from_ctx = True
         else:
             raise EsphomeError(

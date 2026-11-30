@@ -133,15 +133,22 @@ TEST(message_factories_and_accessors) {
   CHECK(is_msg(m, 0xF1, 0x35));
 }
 
-TEST(message_clamping) {
-  auto m = MidiMessage::note_on(0, 200, 255);
-  CHECK_EQ(m.channel(), 1);
-  CHECK_EQ(m.note(), 127);
-  CHECK_EQ(m.velocity(), 127);
-  m = MidiMessage::control_change(17, 1, 1);
-  CHECK_EQ(m.channel(), 16);
-  m = MidiMessage::song_position(20000);
-  CHECK_EQ(m.song_position(), 16383);
+TEST(message_range_validation) {
+  CHECK(!MidiMessage::note_on(0, 60, 100).is_valid());
+  CHECK(!MidiMessage::note_on(17, 60, 100).is_valid());
+  CHECK(!MidiMessage::note_on(1, -1, 100).is_valid());
+  CHECK(!MidiMessage::note_on(1, 128, 100).is_valid());
+  CHECK(!MidiMessage::note_on(1, 60, -1).is_valid());
+  CHECK(!MidiMessage::note_on(1, 60, 255).is_valid());
+  CHECK(!MidiMessage::control_change(17, 1, 1).is_valid());
+  CHECK(!MidiMessage::program_change(1, 128).is_valid());
+  CHECK(!MidiMessage::channel_pressure(1, -5).is_valid());
+  CHECK(!MidiMessage::poly_pressure(1, 60, 200).is_valid());
+  CHECK(!MidiMessage::song_position(-1).is_valid());
+  CHECK(!MidiMessage::song_position(16384).is_valid());
+  CHECK(!MidiMessage::song_select(-1).is_valid());
+  CHECK(!MidiMessage::song_select(128).is_valid());
+  CHECK(!MidiMessage::time_code_quarter_frame(128).is_valid());
 }
 
 TEST(message_pitch_bend) {
@@ -152,8 +159,9 @@ TEST(message_pitch_bend) {
   CHECK(is_msg(MidiMessage::pitch_bend(1, -8192), 0xE0, 0, 0));
   CHECK_EQ(MidiMessage::pitch_bend(1, 8191).pitch_bend(), 8191);
   CHECK(is_msg(MidiMessage::pitch_bend(1, 8191), 0xE0, 0x7F, 0x7F));
-  CHECK_EQ(MidiMessage::pitch_bend(1, -10000).pitch_bend(), -8192);
-  CHECK_EQ(MidiMessage::pitch_bend(1, 10000).pitch_bend(), 8191);
+  CHECK(!MidiMessage::pitch_bend(1, -8193).is_valid());
+  CHECK(!MidiMessage::pitch_bend(1, 8192).is_valid());
+  CHECK(!MidiMessage::pitch_bend(0, 0).is_valid());
   CHECK_EQ(MidiMessage::pitch_bend(1, 1234).pitch_bend(), 1234);
 }
 

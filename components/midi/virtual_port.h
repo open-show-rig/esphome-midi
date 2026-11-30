@@ -1,7 +1,7 @@
 #pragma once
 
+#include <cstdint>
 #include <utility>
-#include <vector>
 
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
@@ -21,6 +21,7 @@ namespace esphome::midi {
 class VirtualMidiPort : public Component, public MidiPort {
  public:
   void setup() override { this->setup_midi_port_(); }
+  void loop() override;
   void dump_config() override;
 
   void set_loopback(bool loopback) { this->loopback_ = loopback; }
@@ -36,22 +37,21 @@ class VirtualMidiPort : public Component, public MidiPort {
   bool loopback_{false};
 };
 
-/// on_send: (data, msg). `data` is the encoded message. The vector is reused, with its capacity reserved
-/// once, so sending does not allocate (except for a SysEx longer than sysex_max_length).
-class SendTrigger : public Trigger<const std::vector<uint8_t> &, const MidiMessage &> {
+/// on_send: (data, msg). `data` is a zero-copy view of the encoded message bytes, valid only for the duration
+/// of the synchronous automation.
+class SendTrigger : public Trigger<ByteSpan, const MidiMessage &> {
  public:
   explicit SendTrigger(VirtualMidiPort *port) {
-    const size_t reserve = port->get_sysex_max_length();
-    this->data_.reserve(reserve > MIDI_MAX_SHORT_MESSAGE_LENGTH ? reserve : MIDI_MAX_SHORT_MESSAGE_LENGTH);
     port->add_on_send_callback([this](const MidiMessage &msg) {
-      this->data_.resize(MidiEncoder::encoded_length(msg));
-      MidiEncoder::encode(msg, this->data_.data(), this->data_.size());
-      this->trigger(this->data_, msg);
+      if (msg.is_sysex()) {
+        this->trigger(ByteSpan(msg.sysex_data, msg.sysex_length), msg);
+        return;
+      }
+      uint8_t buffer[MIDI_MAX_SHORT_MESSAGE_LENGTH];
+      const size_t length = MidiEncoder::encode(msg, buffer, sizeof(buffer));
+      this->trigger(ByteSpan(buffer, length), msg);
     });
   }
-
- protected:
-  std::vector<uint8_t> data_;
 };
 
 }  // namespace esphome::midi

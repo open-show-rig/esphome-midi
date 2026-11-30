@@ -43,6 +43,20 @@ class MidiChannelFilter {
   bool data1_filtered_{false};
 };
 
+class ConnectTrigger : public Trigger<> {
+ public:
+  explicit ConnectTrigger(MidiPort *port) {
+    port->add_on_connect_callback([this]() { this->trigger(); });
+  }
+};
+
+class DisconnectTrigger : public Trigger<> {
+ public:
+  explicit DisconnectTrigger(MidiPort *port) {
+    port->add_on_disconnect_callback([this]() { this->trigger(); });
+  }
+};
+
 class MessageTrigger : public Trigger<const MidiMessage &> {
  public:
   explicit MessageTrigger(MidiPort *port) {
@@ -137,22 +151,17 @@ class PolyPressureTrigger : public Trigger<uint8_t, uint8_t, uint8_t>, public Mi
   }
 };
 
-/// on_sysex: (data), the complete message including F0 and F7.
-/// The vector is reused: its capacity is reserved once, so receiving does not allocate.
-class SysexTrigger : public Trigger<const std::vector<uint8_t> &> {
+/// on_sysex: (data), zero-copy view of the complete message including F0 and F7.
+/// Valid only for the duration of the synchronous automation.
+class SysexTrigger : public Trigger<ByteSpan> {
  public:
   explicit SysexTrigger(MidiPort *port) {
-    this->data_.reserve(port->get_sysex_max_length());
     port->add_on_message_callback([this](const MidiMessage &msg) {
       if (!msg.is_sysex())
         return;
-      this->data_.assign(msg.sysex_data, msg.sysex_data + msg.sysex_length);
-      this->trigger(this->data_);
+      this->trigger(ByteSpan(msg.sysex_data, msg.sysex_length));
     });
   }
-
- protected:
-  std::vector<uint8_t> data_;
 };
 
 /// on_realtime: (type). Clock arrives 24 times per quarter note: keep these automations light.
@@ -190,6 +199,27 @@ template<typename... Ts> class MidiPortAction : public Action<Ts...> {
       this->port_->send(msg);
     }
   }
+  bool check_channel_(const char *action, int32_t ch) {
+    if (ch < 1 || ch > 16) {
+      this->port_->drop_out_of_range_tx(action, "channel", ch);
+      return false;
+    }
+    return true;
+  }
+  bool check_data_(const char *action, const char *field, int32_t v) {
+    if (v < 0 || v > MIDI_DATA_MASK) {
+      this->port_->drop_out_of_range_tx(action, field, v);
+      return false;
+    }
+    return true;
+  }
+  bool check_pitch_bend_(const char *action, int32_t v) {
+    if (v < -8192 || v > 8191) {
+      this->port_->drop_out_of_range_tx(action, "value", v);
+      return false;
+    }
+    return true;
+  }
 
   MidiPort *port_;
   bool preserve_origin_{false};
@@ -201,17 +231,19 @@ template<typename... Ts> class SendMessageAction : public MidiPortAction<Ts...> 
   using MidiPortAction<Ts...>::MidiPortAction;
   TEMPLATABLE_VALUE(MidiMessage, base_message)
   TEMPLATABLE_VALUE(MidiType, type)
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, data1)
-  TEMPLATABLE_VALUE(uint8_t, data2)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, data1)
+  TEMPLATABLE_VALUE(int32_t, data2)
 
   void play(const Ts &...x) override {
     MidiMessage msg = this->base_message_.has_value() ? this->base_message_.value(x...) : MidiMessage{};
     if (this->type_.has_value()) {
       const uint8_t type_byte = midi_status_byte(this->type_.value(x...));
       if (type_byte >= MIDI_STATUS_BIT && type_byte < MIDI_SYSEX_START) {
-        const uint8_t ch = clamp_channel_(
-            this->channel_.has_value() ? this->channel_.value(x...) : (msg.channel() != 0 ? msg.channel() : 1));
+        const int32_t ch =
+            this->channel_.has_value() ? this->channel_.value(x...) : (msg.channel() != 0 ? msg.channel() : 1);
+        if (!this->check_channel_("midi.send", ch))
+          return;
         msg.status = static_cast<uint8_t>(type_byte | (ch - 1));
       } else {
         msg.status = type_byte;
@@ -222,95 +254,138 @@ template<typename... Ts> class SendMessageAction : public MidiPortAction<Ts...> 
         msg.sysex_truncated = false;
       }
     } else if (this->channel_.has_value() && msg.is_channel_message()) {
-      const uint8_t ch = clamp_channel_(this->channel_.value(x...));
+      const int32_t ch = this->channel_.value(x...);
+      if (!this->check_channel_("midi.send", ch))
+        return;
       msg.status = static_cast<uint8_t>((msg.status & MIDI_CHANNEL_TYPE_MASK) | (ch - 1));
     }
-    if (this->data1_.has_value())
-      msg.data1 = clamp_data_(this->data1_.value(x...));
-    if (this->data2_.has_value())
-      msg.data2 = clamp_data_(this->data2_.value(x...));
+    if (this->data1_.has_value()) {
+      const int32_t d1 = this->data1_.value(x...);
+      if (!this->check_data_("midi.send", "data1", d1))
+        return;
+      msg.data1 = static_cast<uint8_t>(d1);
+    }
+    if (this->data2_.has_value()) {
+      const int32_t d2 = this->data2_.value(x...);
+      if (!this->check_data_("midi.send", "data2", d2))
+        return;
+      msg.data2 = static_cast<uint8_t>(d2);
+    }
     this->send_(msg);
   }
-
- protected:
-  static uint8_t clamp_channel_(uint8_t ch) { return ch < 1 ? 1 : (ch > 16 ? 16 : ch); }
-  static uint8_t clamp_data_(uint8_t v) { return v > MIDI_DATA_MASK ? MIDI_DATA_MASK : v; }
 };
 
 template<typename... Ts> class SendNoteOnAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, note)
-  TEMPLATABLE_VALUE(uint8_t, velocity)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, note)
+  TEMPLATABLE_VALUE(int32_t, velocity)
   void play(const Ts &...x) override {
-    this->send_(MidiMessage::note_on(this->channel_.value(x...), this->note_.value(x...), this->velocity_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t n = this->note_.value(x...);
+    const int32_t vel = this->velocity_.value(x...);
+    if (!this->check_channel_("midi.send_note_on", ch) || !this->check_data_("midi.send_note_on", "note", n) ||
+        !this->check_data_("midi.send_note_on", "velocity", vel))
+      return;
+    this->send_(MidiMessage::note_on(ch, n, vel));
   }
 };
 
 template<typename... Ts> class SendNoteOffAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, note)
-  TEMPLATABLE_VALUE(uint8_t, velocity)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, note)
+  TEMPLATABLE_VALUE(int32_t, velocity)
   void play(const Ts &...x) override {
-    this->send_(
-        MidiMessage::note_off(this->channel_.value(x...), this->note_.value(x...), this->velocity_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t n = this->note_.value(x...);
+    const int32_t vel = this->velocity_.value(x...);
+    if (!this->check_channel_("midi.send_note_off", ch) || !this->check_data_("midi.send_note_off", "note", n) ||
+        !this->check_data_("midi.send_note_off", "velocity", vel))
+      return;
+    this->send_(MidiMessage::note_off(ch, n, vel));
   }
 };
 
 template<typename... Ts> class SendControlChangeAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, control)
-  TEMPLATABLE_VALUE(uint8_t, value)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, control)
+  TEMPLATABLE_VALUE(int32_t, value)
   void play(const Ts &...x) override {
-    this->send_(MidiMessage::control_change(this->channel_.value(x...), this->control_.value(x...),
-                                            this->value_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t ctrl = this->control_.value(x...);
+    const int32_t val = this->value_.value(x...);
+    if (!this->check_channel_("midi.send_control_change", ch) ||
+        !this->check_data_("midi.send_control_change", "control", ctrl) ||
+        !this->check_data_("midi.send_control_change", "value", val))
+      return;
+    this->send_(MidiMessage::control_change(ch, ctrl, val));
   }
 };
 
 template<typename... Ts> class SendProgramChangeAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, program)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, program)
   void play(const Ts &...x) override {
-    this->send_(MidiMessage::program_change(this->channel_.value(x...), this->program_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t prog = this->program_.value(x...);
+    if (!this->check_channel_("midi.send_program_change", ch) ||
+        !this->check_data_("midi.send_program_change", "program", prog))
+      return;
+    this->send_(MidiMessage::program_change(ch, prog));
   }
 };
 
 template<typename... Ts> class SendPitchBendAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(int16_t, value)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, value)
   void play(const Ts &...x) override {
-    this->send_(MidiMessage::pitch_bend(this->channel_.value(x...), this->value_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t val = this->value_.value(x...);
+    if (!this->check_channel_("midi.send_pitch_bend", ch) || !this->check_pitch_bend_("midi.send_pitch_bend", val))
+      return;
+    this->send_(MidiMessage::pitch_bend(ch, val));
   }
 };
 
 template<typename... Ts> class SendChannelPressureAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, pressure)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, pressure)
   void play(const Ts &...x) override {
-    this->send_(MidiMessage::channel_pressure(this->channel_.value(x...), this->pressure_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t press = this->pressure_.value(x...);
+    if (!this->check_channel_("midi.send_channel_pressure", ch) ||
+        !this->check_data_("midi.send_channel_pressure", "pressure", press))
+      return;
+    this->send_(MidiMessage::channel_pressure(ch, press));
   }
 };
 
 template<typename... Ts> class SendPolyPressureAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
-  TEMPLATABLE_VALUE(uint8_t, channel)
-  TEMPLATABLE_VALUE(uint8_t, note)
-  TEMPLATABLE_VALUE(uint8_t, pressure)
+  TEMPLATABLE_VALUE(int32_t, channel)
+  TEMPLATABLE_VALUE(int32_t, note)
+  TEMPLATABLE_VALUE(int32_t, pressure)
   void play(const Ts &...x) override {
-    this->send_(
-        MidiMessage::poly_pressure(this->channel_.value(x...), this->note_.value(x...), this->pressure_.value(x...)));
+    const int32_t ch = this->channel_.value(x...);
+    const int32_t n = this->note_.value(x...);
+    const int32_t press = this->pressure_.value(x...);
+    if (!this->check_channel_("midi.send_poly_pressure", ch) ||
+        !this->check_data_("midi.send_poly_pressure", "note", n) ||
+        !this->check_data_("midi.send_poly_pressure", "pressure", press))
+      return;
+    this->send_(MidiMessage::poly_pressure(ch, n, press));
   }
 };
 
@@ -321,15 +396,20 @@ template<typename... Ts> class SendRealtimeAction : public MidiPortAction<Ts...>
   void play(const Ts &...x) override { this->send_(MidiMessage::realtime(this->type_.value(x...))); }
 };
 
-/// Base for actions that take a byte payload: constant bytes (set once at setup) or a lambda.
+/// Base for actions that take a byte payload: constant bytes (set once at setup), a zero-copy span lambda,
+/// or a user lambda returning std::vector<uint8_t>.
 template<typename... Ts> class MidiBytesAction : public MidiPortAction<Ts...> {
  public:
   using MidiPortAction<Ts...>::MidiPortAction;
   void set_data_static(const std::vector<uint8_t> &data) { this->data_static_ = data; }
   template<typename V> void set_data_template(V value) { this->data_template_ = value; }
+  template<typename V> void set_data_span_template(V value) { this->data_span_template_ = value; }
 
   void play(const Ts &...x) override {
-    if (this->data_template_.has_value()) {
+    if (this->data_span_template_.has_value()) {
+      const ByteSpan data = this->data_span_template_.value(x...);
+      this->apply_(data.data(), data.size());
+    } else if (this->data_template_.has_value()) {
       const std::vector<uint8_t> data = this->data_template_.value(x...);
       this->apply_(data.data(), data.size());
     } else {
@@ -342,6 +422,7 @@ template<typename... Ts> class MidiBytesAction : public MidiPortAction<Ts...> {
 
   std::vector<uint8_t> data_static_;
   TemplatableValue<std::vector<uint8_t>, Ts...> data_template_{};
+  TemplatableValue<ByteSpan, Ts...> data_span_template_{};
 };
 
 /// Adds F0/F7 when missing.

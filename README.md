@@ -101,6 +101,8 @@ message of its type.
 
 | Trigger | Lambda arguments | Filters |
 |---|---|---|
+| `on_connect` | — | — |
+| `on_disconnect` | — | — |
 | `on_message` | `const midi::MidiMessage &msg` | — |
 | `on_note_on` | `uint8_t channel`, `uint8_t note`, `uint8_t velocity` | `channel`, `note` |
 | `on_note_off` | `uint8_t channel`, `uint8_t note`, `uint8_t velocity` | `channel`, `note` |
@@ -109,9 +111,14 @@ message of its type.
 | `on_pitch_bend` | `uint8_t channel`, `int16_t value` (−8192…8191, 0 is center) | `channel` |
 | `on_channel_pressure` | `uint8_t channel`, `uint8_t pressure` | `channel` |
 | `on_poly_pressure` | `uint8_t channel`, `uint8_t note`, `uint8_t pressure` | `channel`, `note` |
-| `on_sysex` | `const std::vector<uint8_t> &data` (includes `F0` and `F7`) | — |
+| `on_sysex` | `std::span<const uint8_t> data` (includes `F0` and `F7`) | — |
 | `on_realtime` | `midi::MidiType type` | `type`: `clock`, `start`, `continue`, `stop`, `active_sensing`, `reset` |
-| `on_send` (virtual port only) | `const std::vector<uint8_t> &data` (encoded bytes), `const midi::MidiMessage &msg` | — |
+| `on_send` (virtual port only) | `std::span<const uint8_t> data` (encoded bytes), `const midi::MidiMessage &msg` | — |
+
+`on_message`, `on_sysex`, and `on_send` pass zero-copy views (`msg.sysex_data`, `data`) that are valid only while
+the trigger runs, so ESPHome rejects deferring actions (`delay:`, `wait_until:`) inside them at config validation
+time. `on_connect` and `on_disconnect` allow deferring actions. Virtual ports fire `on_connect` once startup
+completes and remain connected.
 
 ```yaml
 midi:
@@ -196,10 +203,15 @@ port:
     data: !lambda "return {0x90, 60, 100};"
 ```
 
+**Range checks:** Constant YAML values are validated at config time. Dynamic lambda values that fall out of range
+at runtime (for example, transposing a note above `127` or below `0`, or channel outside `1–16`) are dropped with
+a warning and counted in `tx_dropped`, rather than clamped into a different note or channel.
+
 ## Conditions
 
-- `midi.is_connected` (`id`): true when the port has a connected peer. Virtual ports and UART ports are always
-  connected; session-based transports (BLE, USB, RTP) report their session state.
+- `midi.is_connected` (`id`): true when the port is connected. Virtual ports become connected once startup
+  completes (and fire `on_connect`); UART ports behave the same unless `connection_timeout` is configured;
+  session-based transports (USB, BLE, RTP) report their live session state.
 
 ## Examples
 
@@ -263,8 +275,8 @@ lambda: `id(port).get_stats()` (`rx_messages`, `tx_messages`, `dropped_reentrant
 - `midi.send_sysex` with data that lacks `F0`/`F7` and is longer than `sysex_max_length` is dropped (a warning is
   logged). Data that already starts with `F0` and ends with `F7` is sent whatever its length.
 - Each port allocates up to two `sysex_max_length` buffers at boot (one for receive and one for send, skipping
-  whichever side is disabled by `direction`), plus one for each `on_sysex` and `on_send` trigger. Keep
-  `sysex_max_length` modest on ESP8266.
+  whichever side is disabled by `direction`). `on_sysex` and `on_send` pass zero-copy `std::span` views and
+  allocate no extra buffers. Keep `sysex_max_length` modest on ESP8266.
 
 ## Support
 

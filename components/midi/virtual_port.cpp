@@ -6,6 +6,12 @@ namespace esphome::midi {
 
 static const char *const TAG = "midi.virtual";
 
+void VirtualMidiPort::loop() {
+  // Fire on_connect once after all components have completed setup(), then leave the loop disabled.
+  this->set_connected_(true);
+  this->disable_loop();
+}
+
 void VirtualMidiPort::dump_config() {
   ESP_LOGCONFIG(TAG, "Virtual MIDI port:");
   this->dump_midi_port_config_(TAG);

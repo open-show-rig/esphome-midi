@@ -156,45 +156,50 @@ struct MidiMessage {
   uint16_t song_position() const { return this->raw14_(); }
   uint8_t song_number() const { return this->data1; }
 
-  // ---- Factories (values out of range are clamped) ----
+  // ---- Factories (values out of range return an invalid message) ----
 
-  static MidiMessage note_off(uint8_t channel, uint8_t note, uint8_t velocity = 0) {
+  static MidiMessage note_off(int channel, int note, int velocity = 0) {
     return channel_msg_(MidiType::NoteOff, channel, note, velocity);
   }
-  static MidiMessage note_on(uint8_t channel, uint8_t note, uint8_t velocity) {
+  static MidiMessage note_on(int channel, int note, int velocity) {
     return channel_msg_(MidiType::NoteOn, channel, note, velocity);
   }
-  static MidiMessage poly_pressure(uint8_t channel, uint8_t note, uint8_t pressure) {
+  static MidiMessage poly_pressure(int channel, int note, int pressure) {
     return channel_msg_(MidiType::PolyPressure, channel, note, pressure);
   }
-  static MidiMessage control_change(uint8_t channel, uint8_t control, uint8_t value) {
+  static MidiMessage control_change(int channel, int control, int value) {
     return channel_msg_(MidiType::ControlChange, channel, control, value);
   }
-  static MidiMessage program_change(uint8_t channel, uint8_t program) {
+  static MidiMessage program_change(int channel, int program) {
     return channel_msg_(MidiType::ProgramChange, channel, program, 0);
   }
-  static MidiMessage channel_pressure(uint8_t channel, uint8_t pressure) {
+  static MidiMessage channel_pressure(int channel, int pressure) {
     return channel_msg_(MidiType::ChannelPressure, channel, pressure, 0);
   }
-  /// `value` is -8192..8191 (clamped).
-  static MidiMessage pitch_bend(uint8_t channel, int value) {
-    if (value < -8192)
-      value = -8192;
-    if (value > 8191)
-      value = 8191;
-    const unsigned raw = static_cast<unsigned>(value + 8192);
+  /// `value` is -8192..8191; out-of-range channel or value returns an invalid message.
+  static MidiMessage pitch_bend(int channel, int value) {
+    if (value < -8192 || value > 8191)
+      return MidiMessage{};
+    const int raw = value + 8192;
     return channel_msg_(MidiType::PitchBend, channel, raw & MIDI_DATA_MASK, (raw >> 7) & MIDI_DATA_MASK);
   }
-  static MidiMessage time_code_quarter_frame(uint8_t value) {
-    return make_(MidiType::TimeCodeQuarterFrame, clamp7_(value), 0);
+  static MidiMessage time_code_quarter_frame(int value) {
+    if (value < 0 || value > MIDI_DATA_MASK)
+      return MidiMessage{};
+    return make_(MidiType::TimeCodeQuarterFrame, static_cast<uint8_t>(value), 0);
   }
-  /// `position` is in MIDI beats (sixteenth notes), 0-16383 (clamped).
-  static MidiMessage song_position(unsigned position) {
-    if (position > 16383)
-      position = 16383;
-    return make_(MidiType::SongPosition, position & MIDI_DATA_MASK, (position >> 7) & MIDI_DATA_MASK);
+  /// `position` is in MIDI beats (sixteenth notes), 0-16383; out-of-range returns an invalid message.
+  static MidiMessage song_position(int position) {
+    if (position < 0 || position > 16383)
+      return MidiMessage{};
+    return make_(MidiType::SongPosition, static_cast<uint8_t>(position & MIDI_DATA_MASK),
+                 static_cast<uint8_t>((position >> 7) & MIDI_DATA_MASK));
   }
-  static MidiMessage song_select(uint8_t song) { return make_(MidiType::SongSelect, clamp7_(song), 0); }
+  static MidiMessage song_select(int song) {
+    if (song < 0 || song > MIDI_DATA_MASK)
+      return MidiMessage{};
+    return make_(MidiType::SongSelect, static_cast<uint8_t>(song), 0);
+  }
   static MidiMessage tune_request() { return make_(MidiType::TuneRequest, 0, 0); }
   /// A real-time message. Returns an invalid message unless `type` is a defined real-time type.
   static MidiMessage realtime(MidiType type) {
@@ -217,7 +222,6 @@ struct MidiMessage {
   uint16_t raw14_() const {
     return static_cast<uint16_t>((this->data1 & MIDI_DATA_MASK) | ((this->data2 & MIDI_DATA_MASK) << 7));
   }
-  static uint8_t clamp7_(unsigned v) { return v > MIDI_DATA_MASK ? MIDI_DATA_MASK : static_cast<uint8_t>(v); }
   static MidiMessage make_(uint8_t status, uint8_t d1, uint8_t d2) {
     MidiMessage m;
     m.status = status;
@@ -226,12 +230,11 @@ struct MidiMessage {
     return m;
   }
   static MidiMessage make_(MidiType type, uint8_t d1, uint8_t d2) { return make_(midi_status_byte(type), d1, d2); }
-  static MidiMessage channel_msg_(MidiType type, uint8_t channel, unsigned d1, unsigned d2) {
-    if (channel < 1)
-      channel = 1;
-    if (channel > 16)
-      channel = 16;
-    return make_(static_cast<uint8_t>(midi_status_byte(type) | (channel - 1)), clamp7_(d1), clamp7_(d2));
+  static MidiMessage channel_msg_(MidiType type, int channel, int d1, int d2) {
+    if (channel < 1 || channel > 16 || d1 < 0 || d1 > MIDI_DATA_MASK || d2 < 0 || d2 > MIDI_DATA_MASK)
+      return MidiMessage{};
+    return make_(static_cast<uint8_t>(midi_status_byte(type) | (channel - 1)), static_cast<uint8_t>(d1),
+                 static_cast<uint8_t>(d2));
   }
 };
 

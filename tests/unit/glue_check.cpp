@@ -35,6 +35,7 @@ class TestPort : public MidiPort {
   TestPort() { this->setup_midi_port_(); }
   /// Re-allocate the buffers after changing sysex_max_length.
   void resetup() { this->setup_midi_port_(); }
+  void set_connected(bool connected) { this->set_connected_(connected); }
   void receive(std::initializer_list<uint8_t> bytes) {
     const std::vector<uint8_t> v(bytes);
     this->receive_bytes_(v.data(), v.size());
@@ -223,16 +224,22 @@ TEST(port_trigger_filters) {
   CHECK((ppb.last == std::vector<long>{4, -8192}));
 }
 
-TEST(port_sysex_trigger_copies) {
-  TestPort port;
+TEST(port_sysex_trigger_span) {
+  TestPort port, dst;
   port.set_sysex_max_length(8);
   SysexTrigger sx(&port);
   std::vector<uint8_t> got;
-  esphome::Automation<const std::vector<uint8_t> &> automation(&sx);
-  LambdaAction<const std::vector<uint8_t> &> action([&got](const std::vector<uint8_t> &d) { got = d; });
+  esphome::Automation<ByteSpan> automation(&sx);
+  LambdaAction<ByteSpan> action([&got](ByteSpan d) { got.assign(d.begin(), d.end()); });
+  SendSysexAction<ByteSpan> fwd(&dst);
+  fwd.set_data_span_template([](ByteSpan data) -> ByteSpan { return data; });
   automation.add_action(&action);
+  automation.add_action(&fwd);
   port.receive({0xF0, 0x7D, 0x01, 0xF7});
   CHECK((got == std::vector<uint8_t>{0xF0, 0x7D, 0x01, 0xF7}));
+  CHECK_EQ(dst.sent_sysex.size(), 1);
+  if (dst.sent_sysex.size() == 1)
+    CHECK((dst.sent_sysex[0] == std::vector<uint8_t>{0xF0, 0x7D, 0x01, 0xF7}));
 }
 
 TEST(port_send_bytes) {
@@ -321,12 +328,12 @@ TEST(glue_actions_instantiate) {
   InjectAction<> a11(&port);
   IsConnectedCondition<> c1(&port);
 
-  a1.set_channel([](uint8_t) -> uint8_t { return 2; });
-  a1.set_note([](uint8_t x) -> uint8_t { return x; });
-  a1.set_velocity([](uint8_t) -> uint8_t { return 100; });
+  a1.set_channel([](uint8_t) -> int32_t { return 2; });
+  a1.set_note([](uint8_t x) -> int32_t { return x; });
+  a1.set_velocity([](uint8_t) -> int32_t { return 100; });
   a1.play_complex(64);
-  a5.set_channel([]() -> uint8_t { return 1; });
-  a5.set_value([]() -> int16_t { return -8192; });
+  a5.set_channel([]() -> int32_t { return 1; });
+  a5.set_value([]() -> int32_t { return -8192; });
   a5.play_complex();
   a8.set_type([]() -> MidiType { return MidiType::Start; });
   a8.play_complex();
@@ -334,6 +341,8 @@ TEST(glue_actions_instantiate) {
   a9.play_complex();
   a10.set_data_template([](const MidiMessage &) -> std::vector<uint8_t> { return {0xC0, 5}; });
   a10.play_complex(MidiMessage{});
+  CHECK(!c1.check());
+  port.set_connected(true);
   CHECK(c1.check());
 
   CHECK_EQ(port.sent.size(), 5);
@@ -361,8 +370,8 @@ TEST(glue_send_message_action) {
   // Channel + data2 override from on_message (second action on the same automation).
   SendMessageAction<const MidiMessage &> remap(&dst);
   remap.set_base_message([](const MidiMessage &msg) -> MidiMessage { return msg; });
-  remap.set_channel([](const MidiMessage &) -> uint8_t { return 5; });
-  remap.set_data2([](const MidiMessage &) -> uint8_t { return 200; });  // clamped to 127
+  remap.set_channel([](const MidiMessage &) -> int32_t { return 5; });
+  remap.set_data2([](const MidiMessage &) -> int32_t { return 120; });
   auto_fwd.add_action(&remap);
 
   src.receive({0x90, 60, 100, 0xF0, 0x7D, 0x01, 0xF7});
@@ -370,8 +379,8 @@ TEST(glue_send_message_action) {
   if (dst.sent.size() == 4) {
     // Original NoteOn forwarded unchanged
     CHECK(dst.sent[0].status == 0x90 && dst.sent[0].data1 == 60 && dst.sent[0].data2 == 100);
-    // Remapped NoteOn: ch 5, note 60, vel clamped to 127
-    CHECK(dst.sent[1].status == 0x94 && dst.sent[1].data1 == 60 && dst.sent[1].data2 == 127);
+    // Remapped NoteOn: ch 5, note 60, vel 120
+    CHECK(dst.sent[1].status == 0x94 && dst.sent[1].data1 == 60 && dst.sent[1].data2 == 120);
     // SysEx forwarded intact (channel override ignored for non-channel messages)
     CHECK(dst.sent[2].is_sysex());
     CHECK(dst.sent[3].is_sysex());
@@ -381,9 +390,9 @@ TEST(glue_send_message_action) {
   // Standalone SendMessageAction (no base_message, built from type/channel/data1/data2).
   SendMessageAction<> standalone(&dst);
   standalone.set_type([]() -> MidiType { return MidiType::ControlChange; });
-  standalone.set_channel([]() -> uint8_t { return 3; });
-  standalone.set_data1([]() -> uint8_t { return 7; });
-  standalone.set_data2([]() -> uint8_t { return 99; });
+  standalone.set_channel([]() -> int32_t { return 3; });
+  standalone.set_data1([]() -> int32_t { return 7; });
+  standalone.set_data2([]() -> int32_t { return 99; });
   standalone.play_complex();
   CHECK_EQ(dst.sent.size(), 5);
   if (dst.sent.size() == 5) {
@@ -509,4 +518,78 @@ TEST(glue_port_direction_and_id) {
   tx_only.send(MidiMessage::note_on(1, 60, 100));
   CHECK_EQ(tx_only.sent.size(), 1);
   CHECK_EQ(tx_only.get_stats().tx_messages, 1);
+}
+
+TEST(glue_out_of_range_actions_drop) {
+  TestPort port;
+  // Transpose up/down past MIDI bounds drops silently instead of clamping to 127 or 0.
+  SendNoteOnAction<uint8_t> up(&port);
+  up.set_channel([](uint8_t) -> int32_t { return 1; });
+  up.set_note([](uint8_t n) -> int32_t { return static_cast<int32_t>(n) + 12; });
+  up.set_velocity([](uint8_t) -> int32_t { return 100; });
+  up.play_complex(120);  // 132 -> dropped
+  up.play_complex(60);   // 72 -> sent
+
+  SendNoteOnAction<uint8_t> down(&port);
+  down.set_channel([](uint8_t) -> int32_t { return 1; });
+  down.set_note([](uint8_t n) -> int32_t { return static_cast<int32_t>(n) - 12; });
+  down.set_velocity([](uint8_t) -> int32_t { return 100; });
+  down.play_complex(5);  // -7 -> dropped
+
+  SendPitchBendAction<> pb(&port);
+  pb.set_channel([]() -> int32_t { return 1; });
+  pb.set_value([]() -> int32_t { return 9000; });  // out of range -> dropped
+  pb.play_complex();
+
+  SendMessageAction<> sm(&port);
+  sm.set_type([]() -> MidiType { return MidiType::ControlChange; });
+  sm.set_channel([]() -> int32_t { return 17; });  // out of range -> dropped
+  sm.set_data1([]() -> int32_t { return 7; });
+  sm.set_data2([]() -> int32_t { return 64; });
+  sm.play_complex();
+
+  SendMessageAction<> sm2(&port);
+  sm2.set_type([]() -> MidiType { return MidiType::ControlChange; });
+  sm2.set_channel([]() -> int32_t { return 1; });
+  sm2.set_data1([]() -> int32_t { return 7; });
+  sm2.set_data2([]() -> int32_t { return 200; });  // out of range -> dropped
+  sm2.play_complex();
+
+  CHECK_EQ(port.sent.size(), 1);
+  if (port.sent.size() == 1)
+    CHECK_EQ(port.sent[0].note(), 72);
+  CHECK_EQ(port.get_stats().tx_messages, 1);
+  CHECK_EQ(port.get_stats().tx_dropped, 5);
+}
+
+TEST(glue_connect_disconnect_triggers) {
+  TestPort port;
+  ConnectTrigger on_conn(&port);
+  DisconnectTrigger on_disc(&port);
+  IsConnectedCondition<> cond(&port);
+  int connects = 0;
+  int disconnects = 0;
+  esphome::Automation<> a_conn(&on_conn);
+  LambdaAction<> l_conn([&]() { connects++; });
+  a_conn.add_action(&l_conn);
+  esphome::Automation<> a_disc(&on_disc);
+  LambdaAction<> l_disc([&]() { disconnects++; });
+  a_disc.add_action(&l_disc);
+
+  CHECK(!cond.check());
+  port.set_connected(false);  // no transition
+  CHECK_EQ(connects, 0);
+  CHECK_EQ(disconnects, 0);
+
+  port.set_connected(true);
+  port.set_connected(true);  // duplicate ignored
+  CHECK(cond.check());
+  CHECK_EQ(connects, 1);
+  CHECK_EQ(disconnects, 0);
+
+  port.set_connected(false);
+  port.set_connected(false);  // duplicate ignored
+  CHECK(!cond.check());
+  CHECK_EQ(connects, 1);
+  CHECK_EQ(disconnects, 1);
 }

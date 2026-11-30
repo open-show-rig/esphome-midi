@@ -56,9 +56,29 @@ void MidiPort::add_thru_target(MidiPort *target) {
   this->thru_targets_.push_back(target);
 }
 
+void MidiPort::set_connected_(bool connected) {
+  if (this->connected_ == connected)
+    return;
+  this->connected_ = connected;
+  if (connected) {
+    this->connect_callback_.call();
+  } else {
+    this->disconnect_callback_.call();
+  }
+}
+
+void MidiPort::drop_out_of_range_tx(const char *action, const char *field, int32_t value) {
+  ESP_LOGW(TAG, "%s: %s (%" PRId32 ") out of range; dropped", action, field, value);
+  this->stats_.tx_dropped++;
+}
+
 void MidiPort::send(const MidiMessage &msg) {
-  if (!this->tx_enabled_ || !msg.is_valid() ||
-      (msg.is_sysex() && !MidiMessage::sysex(msg.sysex_data, msg.sysex_length).is_valid())) {
+  if (!this->tx_enabled_) {
+    this->stats_.tx_dropped++;
+    return;
+  }
+  if (!msg.is_valid() || (msg.is_sysex() && !MidiMessage::sysex(msg.sysex_data, msg.sysex_length).is_valid())) {
+    ESP_LOGW(TAG, "Cannot send invalid MIDI message (status 0x%02X); dropped", msg.status);
     this->stats_.tx_dropped++;
     return;
   }
