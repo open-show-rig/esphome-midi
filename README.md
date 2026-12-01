@@ -159,11 +159,12 @@ Outside a MIDI trigger, `channel` defaults to `1`, `send_note_on.velocity` to `1
 `0`, `send_pitch_bend.value` to `0`, and payload fields (`note`, `control`, `value`, `program`, `pressure`,
 `type`, `data`) are required.
 
-**Origin preservation (`preserve_origin`):** Every `midi.send*` action accepts an optional `preserve_origin`
-boolean. When `true`, the triggering message's origin port is carried into the target port so that if the target
-is a loopback virtual bus, its `thru` list still suppresses echoing back to the origin port (unless that origin
-port sets `allow_thru_echo: true`). Origin suppression is enforced strictly on `thru`, never on direct sends.
-By default, `preserve_origin` is automatically `true` when all fields are inherited unchanged from a MIDI
+**Origin preservation (`preserve_origin`):** Every `midi.send` and `midi.send_*` action accepts an
+optional `preserve_origin` boolean. When `true`, the triggering message's origin port is carried
+into the target port so that if the target is a loopback virtual bus, its `thru` list still
+suppresses echoing back to the origin port (unless that origin port sets `allow_thru_echo: true`).
+Origin suppression is enforced strictly on `thru`, never on direct sends.  By default,
+`preserve_origin` is automatically `true` when all fields are inherited unchanged from a MIDI
 trigger, and `false` whenever any message field is explicitly specified or outside a MIDI trigger.
 
 | Action | Options |
