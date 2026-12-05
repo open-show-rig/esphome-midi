@@ -1,7 +1,9 @@
 # ESPHome MIDI — YAML Examples
 
 A collection of configuration patterns for the [`midi`](README.md) base component and transports such as
-[`midi_uart`](https://github.com/open-show-rig/esphome-midi-uart/blob/main/README.md).
+[`midi_uart`](https://github.com/open-show-rig/esphome-midi-uart/blob/main/README.md),
+[`midi_usb`](https://github.com/open-show-rig/esphome-midi-usb/blob/main/README.md), and
+[`midi_ble`](https://github.com/open-show-rig/esphome-midi-ble/blob/main/README.md).
 
 All examples assume you have listed the required `external_components` sources in your config.
 
@@ -80,7 +82,7 @@ Because `midi.send: din` sends directly to the non-loopback `din` port (origin s
 
 ## 3. Filtering thru — Approach B: Input bus + filtered fan-out bus
 
-When you have multiple outputs (e.g., `din_1`, `din_2`, or future BLE/USB ports) and want a single outbound
+When you have multiple outputs (e.g., `din_1`, `din_2`, or USB/BLE ports) and want a single outbound
 fan-out bus, split local processing (`midi_in_bus`) from outbound fan-out (`midi_out_bus`):
 
 ```yaml
@@ -220,17 +222,16 @@ WIDI Core hub) where echoing back to the same transport is intentional, set `all
 the warning and also permit indirect echo through a loopback bus:
 
 ```yaml
-# Example using a generic transport port ID `ble_midi`
 midi:
   - id: bus
     loopback: true
-    thru: [din_1, ble_midi]
+    thru: [din_1, ble]
 
-# On a bidirectional transport:
-# midi_ble:
-#   - id: ble_midi
-#     thru: [ble_midi]          # or thru: [bus]
-#     allow_thru_echo: true     # suppresses self-thru warning & enables hub echo
+midi_ble:
+  - id: ble
+    type: server
+    thru: [ble]                # or thru: [bus]
+    allow_thru_echo: true      # suppresses self-thru warning & enables hub echo
 ```
 
 ---
