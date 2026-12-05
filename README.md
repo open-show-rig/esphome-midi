@@ -6,6 +6,8 @@ An [ESPHome](https://esphome.io) external component for MIDI 1.0. It is the base
 |---|---|---|
 | `midi` | `esphome-midi` (this repo) | none: virtual ports, shared codec and YAML API |
 | `midi_uart` | [`esphome-midi-uart`](https://github.com/open-show-rig/esphome-midi-uart) | DIN / TRS MIDI over an ESPHome `uart` |
+| `midi_usb` | [`esphome-midi-usb`](https://github.com/open-show-rig/esphome-midi-usb) | USB-MIDI 1.0 device (peripheral) over ESPHome `tinyusb` |
+| `midi_ble` | [`esphome-midi-ble`](https://github.com/open-show-rig/esphome-midi-ble) | BLE-MIDI 1.0 server (peripheral) and client (central) over ESPHome's BLE stack |
 
 `midi` on its own gives you **virtual MIDI ports**: internal buses for merging several transports into one place
 for automations, ad-hoc transports written in YAML (send over MQTT, ESP-NOW, Home Assistant events, …), and
@@ -163,7 +165,7 @@ Outside a MIDI trigger, `channel` defaults to `1`, `send_note_on.velocity` to `1
 optional `preserve_origin` boolean. When `true`, the triggering message's origin port is carried
 into the target port so that if the target is a loopback virtual bus, its `thru` list still
 suppresses echoing back to the origin port (unless that origin port sets `allow_thru_echo: true`).
-Origin suppression is enforced strictly on `thru`, never on direct sends.  By default,
+Origin suppression is enforced strictly on `thru`, never on direct sends. By default,
 `preserve_origin` is automatically `true` when all fields are inherited unchanged from a MIDI
 trigger, and `false` whenever any message field is explicitly specified or outside a MIDI trigger.
 
@@ -178,8 +180,8 @@ trigger, and `false` whenever any message field is explicitly specified or outsi
 | `midi.send_channel_pressure` | `channel`, `pressure`, `preserve_origin` |
 | `midi.send_poly_pressure` | `channel`, `note`, `pressure`, `preserve_origin` |
 | `midi.send_sysex` | `data` (byte list or lambda returning `std::vector<uint8_t>`; `F0`/`F7` added when missing; inherited inside `on_sysex`/`on_send`/`on_message`), `preserve_origin` |
-| `midi.send_realtime` | `type` (`clock`, `start`, `continue`, `stop`, `active_sensing`, `reset`; inherited inside `on_realtime`/`on_message`), `preserve_origin` |
-| `midi.send_raw` | `data` (raw MIDI bytes, list or lambda; parsed first so any port type can send them), `preserve_origin` |
+| `midi.send_realtime` | `type` (`clock`, `start`, `continue`, `stop`, `active_sensing`, `reset`; inherited inside `on_realtime`/`on_send`/`on_message`), `preserve_origin` |
+| `midi.send_raw` | `data` (raw MIDI bytes, list or lambda; parsed first so any port type can send them; inherited inside `on_send`), `preserve_origin` |
 | `midi.inject` | `data`: raw MIDI bytes pushed into the port's **receive** path, as if they had arrived. |
 
 `midi.send` and the typed channel-message actions accept a bare port ID (`- midi.send: midi_out`,
